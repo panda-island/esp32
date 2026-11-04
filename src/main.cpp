@@ -6,13 +6,14 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <sys/time.h>
+#include <esp_timer.h>
+#include <atomic>
 #include "Config.h"
 #include "Model.h"
 #include "WebPage.h"
 #if ENABLE_OLED
 #include <U8g2lib.h>
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C oledA(U8G2_R0,U8X8_PIN_NONE,22,21);
-U8G2_SSD1306_128X64_NONAME_F_HW_I2C oledB(U8G2_R0,U8X8_PIN_NONE,22,21);
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0,U8X8_PIN_NONE,22,21);
 #endif
 #include <MFRC522.h>
 MFRC522 reader(RFID_SS,RFID_RST);
@@ -22,8 +23,10 @@ Model model;
 struct Event { std::string action,user,item; int64_t at; uint32_t uptime; };
 std::vector<Event> events;
 String status="READY", activeUid, lastUid, lastScanUid, line;
-bool returning=false, readerOk=false, storageOk=false, relayOn=false;
-uint32_t sessionAt=0, lastScanAt=0, relayAt=0;
+bool returning=false, readerOk=false, storageOk=false;
+std::atomic<bool> relayOn{false};
+esp_timer_handle_t lockTimer=nullptr;
+uint32_t sessionAt=0, lastScanAt=0;
 int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
 void announce(const String& s){status=s;Serial.println(s);}
 bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!=20)return false;for(char c:s)if(!isxdigit(static_cast<unsigned char>(c)))return false;return true;}
@@ -54,13 +57,22 @@ bool load(){
  model=next;return true;
 }
 void relayOff(){digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);relayOn=false;}
-void relayPulse(){if(!RELAY_ENABLED)return;digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?LOW:HIGH);relayOn=true;relayAt=millis();}
+// The timer callback runs independently of the web/reader loop.
+void lockTimeout(void*){relayOff();}
+bool unlockDoor(){
+ if(!RELAY_ENABLED)return true; // allow bench demonstration without a lock
+ if(!lockTimer)return false;
+ if(relayOn.load())return true; // never extend an existing unlock window
+ digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?LOW:HIGH);relayOn=true;
+ if(esp_timer_start_once(lockTimer,uint64_t(RELAY_MS)*1000)!=ESP_OK){relayOff();return false;}
+ return true;
+}
 void cancel(const String& msg){activeUid="";announce(msg);}
 void scan(const String& uid){
  lastUid=uid;Serial.println("UID: "+uid);
  if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
- if(p>=0){activeUid=uid;sessionAt=millis();announce("IDENTIFIED");return;}
+ if(p>=0){if(!unlockDoor()){cancel("LOCK_ERROR");return;}activeUid=uid;sessionAt=millis();announce("IDENTIFIED");return;}
  if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
  if(activeUid.isEmpty()){announce("NO_USER");return;}
  Model before=model;auto priorEvents=events;
@@ -70,7 +82,7 @@ void scan(const String& uid){
   if(events.size()>=20)events.erase(events.begin());
   events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000});
   if(!save()){model=before;events=priorEvents;announce("SAVE_FAILED");return;}
-  activeUid="";relayPulse();
+  activeUid=""; // inventory completion does not extend the unlock window
  }
  announce(result.c_str());
 }
@@ -96,18 +108,19 @@ void setup(){
  // External pull-up/down is still needed to keep the relay inactive during reset.
  digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);pinMode(RELAY_PIN,OUTPUT);relayOff();
  Serial.begin(115200);line.reserve(1024);
+ if(RELAY_ENABLED){esp_timer_create_args_t args={};args.callback=lockTimeout;args.dispatch_method=ESP_TIMER_TASK;args.name="door-lock";if(esp_timer_create(&args,&lockTimer)!=ESP_OK){lockTimer=nullptr;Serial.println("ERROR: door timer unavailable; unlock disabled");}}
  storageOk=prefs.begin("rfidbox",false);if(storageOk)storageOk=load();if(!storageOk)announce("STORAGE_ERROR");
  SPI.begin(RFID_SCK,RFID_MISO,RFID_MOSI,RFID_SS);reader.PCD_Init();delay(50);
  byte ver=reader.PCD_ReadRegister(MFRC522::VersionReg);readerOk=ver!=0 && ver!=0xFF;
  Serial.printf("RC522 version: 0x%02X (%s)\n",ver,readerOk?"detected":"NOT detected");
 #if ENABLE_OLED
- oledA.setI2CAddress(0x3C<<1);oledB.setI2CAddress(0x3D<<1);oledA.begin();oledB.begin();
+ oled.setI2CAddress(OLED_ADDRESS<<1);oled.begin();
 #endif
  WiFi.mode(WIFI_AP);if(!WiFi.softAP(AP_SSID,AP_PASSWORD))Serial.println("ERROR: AP start failed");
  Serial.print("Open http://");Serial.println(WiFi.softAPIP());
  const char* headers[]={"X-Requested-With"};server.collectHeaders(headers,1);
  server.on("/",HTTP_GET,[]{server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
- server.on("/api/state",HTTP_GET,[]{JsonDocument d;encode(d);d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=RELAY_ENABLED;int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/api/state",HTTP_GET,[]{JsonDocument d;encode(d);d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=RELAY_ENABLED;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
  server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
  server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;settimeofday(&tv,nullptr);announce("CLOCK_SET");server.send(200,"text/plain","OK");});
@@ -115,7 +128,6 @@ void setup(){
  Serial.println("Ready. Register cards with newline-delimited JSON over USB. Relay defaults OFF.");
 }
 void loop(){
- if(relayOn&&uint32_t(millis()-relayAt)>=RELAY_MS)relayOff();
  if(!activeUid.isEmpty()&&uint32_t(millis()-sessionAt)>=SESSION_MS)cancel("TIMEOUT");
  server.handleClient();
  while(Serial.available()){
@@ -130,9 +142,15 @@ void loop(){
   if(uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();scan(uid);}
  }
 #if ENABLE_OLED
- static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=500){displayAt=millis();
-  oledA.clearBuffer();oledA.setFont(u8g2_font_5x8_tf);oledA.drawStr(0,9,returning?"RETURN MODE":"BORROW MODE");oledA.drawStr(0,22,status.c_str());oledA.drawStr(0,35,lastUid.c_str());oledA.drawStr(0,48,activeUid.isEmpty()?"Scan user card":"Scan item card");oledA.sendBuffer();
-  oledB.clearBuffer();oledB.setFont(u8g2_font_6x10_tf);int available=0;for(const auto& i:model.items)if(i.borrower.empty())available++;oledB.setCursor(0,12);oledB.print("Available: ");oledB.print(available);oledB.setCursor(0,26);oledB.print("Total: ");oledB.print(model.items.size());oledB.drawStr(0,43,"Web: 192.168.4.1");oledB.drawStr(0,58,storageOk?"Storage OK":"STORAGE ERROR");oledB.sendBuffer();
+ static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();
+  int available=0;for(const auto& i:model.items)if(i.borrower.empty())available++;
+  oled.clearBuffer();oled.setFont(u8g2_font_5x8_tf);
+  oled.drawStr(0,8,returning?"RETURN MODE":"BORROW MODE");
+  oled.drawStr(0,19,status.c_str());
+  oled.setCursor(0,30);oled.print("UID ");oled.print(lastUid);
+  oled.setCursor(0,41);oled.print("Free ");oled.print(available);oled.print("/");oled.print(model.items.size());
+  oled.drawStr(0,52,RELAY_ENABLED?(relayOn.load()?"UNLOCK OUTPUT: ON":"UNLOCK OUTPUT: OFF"):"LOCK OUTPUT DISABLED");
+  oled.drawStr(0,63,activeUid.isEmpty()?"Scan user card":"Scan item (30s max)");oled.sendBuffer();
  }
 #endif
 }
