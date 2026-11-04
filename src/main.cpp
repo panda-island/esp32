@@ -1,0 +1,138 @@
+#include <Arduino.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <time.h>
+#include <sys/time.h>
+#include "Config.h"
+#include "Model.h"
+#include "WebPage.h"
+#if ENABLE_OLED
+#include <U8g2lib.h>
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C oledA(U8G2_R0,U8X8_PIN_NONE,22,21);
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C oledB(U8G2_R0,U8X8_PIN_NONE,22,21);
+#endif
+#include <MFRC522.h>
+MFRC522 reader(RFID_SS,RFID_RST);
+WebServer server(80);
+Preferences prefs;
+Model model;
+struct Event { std::string action,user,item; int64_t at; uint32_t uptime; };
+std::vector<Event> events;
+String status="READY", activeUid, lastUid, lastScanUid, line;
+bool returning=false, readerOk=false, storageOk=false, relayOn=false;
+uint32_t sessionAt=0, lastScanAt=0, relayAt=0;
+int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
+void announce(const String& s){status=s;Serial.println(s);}
+bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!=20)return false;for(char c:s)if(!isxdigit(static_cast<unsigned char>(c)))return false;return true;}
+bool validText(const String& s){if(s.length()<1||s.length()>48)return false;for(char c:s)if(static_cast<unsigned char>(c)<32)return false;return true;}
+void encode(JsonDocument& d){
+ d["version"]=1; JsonArray ps=d["people"].to<JsonArray>();
+ for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;}
+ JsonArray is=d["items"].to<JsonArray>();
+ for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;}
+ JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;}
+}
+bool save(){if(!storageOk)return false;JsonDocument d;encode(d);String s;serializeJson(d,s);return !d.overflowed() && prefs.putString("state",s)==s.length();}
+bool load(){
+ if(!prefs.isKey("state"))return true;
+ String s=prefs.getString("state","");JsonDocument d;
+ if(deserializeJson(d,s)||d["version"].as<int>()!=1||!d["people"].is<JsonArray>()||!d["items"].is<JsonArray>()||!d["events"].is<JsonArray>())return false;
+ Model next;
+ for(JsonObject o:d["people"].as<JsonArray>()){
+  String uid=o["uid"].as<String>(), name=o["name"].as<String>();int quota=o["quota"]|0;
+  if(!validUid(uid)||!validText(name)||!next.addPerson({uid.c_str(),name.c_str(),quota}))return false;
+ }
+ for(JsonObject o:d["items"].as<JsonArray>()){
+  String uid=o["uid"].as<String>(),name=o["name"].as<String>(),cat=o["category"].as<String>(),owner=o["borrower"].as<String>();int64_t due=o["due"].as<int64_t>();
+  if(!validUid(uid)||!validText(name)||!validText(cat)||(!owner.isEmpty()&&next.person(owner.c_str())<0)||due<0||!next.addItem({uid.c_str(),name.c_str(),cat.c_str(),owner.c_str(),due}))return false;
+ }
+ if(d["events"].size()>20)return false;
+ for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>()});
+ model=next;return true;
+}
+void relayOff(){digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);relayOn=false;}
+void relayPulse(){if(!RELAY_ENABLED)return;digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?LOW:HIGH);relayOn=true;relayAt=millis();}
+void cancel(const String& msg){activeUid="";announce(msg);}
+void scan(const String& uid){
+ lastUid=uid;Serial.println("UID: "+uid);
+ if(!storageOk){announce("STORAGE_ERROR");return;}
+ int p=model.person(uid.c_str());
+ if(p>=0){activeUid=uid;sessionAt=millis();announce("IDENTIFIED");return;}
+ if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
+ if(activeUid.isEmpty()){announce("NO_USER");return;}
+ Model before=model;auto priorEvents=events;
+ std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow(),LOAN_DAYS);
+ if(result=="BORROWED"||result=="RETURNED"){
+  int pi=model.person(activeUid.c_str()),ii=model.item(uid.c_str());
+  if(events.size()>=20)events.erase(events.begin());
+  events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000});
+  if(!save()){model=before;events=priorEvents;announce("SAVE_FAILED");return;}
+  activeUid="";relayPulse();
+ }
+ announce(result.c_str());
+}
+void serialCommand(const String& input){
+ JsonDocument d;if(deserializeJson(d,input)){Serial.println("ERROR: JSON required; see README");return;}
+ String cmd=d["cmd"].as<String>();
+ if(cmd=="status"){JsonDocument out;encode(out);serializeJson(out,Serial);Serial.println();return;}
+ if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");return;}
+ if(cmd=="cancel"){cancel("CANCELLED");return;}
+ if(cmd!="user"&&cmd!="item"){Serial.println("ERROR: unknown command");return;}
+ if(!storageOk){announce("STORAGE_ERROR");return;}
+ String uid=d["uid"].as<String>(),name=d["name"].as<String>();uid.toUpperCase();
+ if(!validUid(uid)||!validText(name)){Serial.println("ERROR: UID must be 8/14/20 hex characters; name 1..48 UTF-8 bytes");return;}
+ Model before=model;bool ok=false;
+ if(cmd=="user")ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3});
+ else {String cat=d["category"].as<String>();if(validText(cat))ok=model.addItem({uid.c_str(),name.c_str(),cat.c_str(),"",0});}
+ if(!ok){Serial.println("ERROR: duplicate UID, invalid quota/category or capacity reached");return;}
+ if(!save()){model=before;announce("SAVE_FAILED");return;}
+ cancel("REGISTERED");
+}
+bool localPost(){if(server.header("X-Requested-With")!="RFID"){server.send(403,"text/plain","Missing RFID header");return false;}return true;}
+void setup(){
+ // External pull-up/down is still needed to keep the relay inactive during reset.
+ digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);pinMode(RELAY_PIN,OUTPUT);relayOff();
+ Serial.begin(115200);line.reserve(1024);
+ storageOk=prefs.begin("rfidbox",false);if(storageOk)storageOk=load();if(!storageOk)announce("STORAGE_ERROR");
+ SPI.begin(RFID_SCK,RFID_MISO,RFID_MOSI,RFID_SS);reader.PCD_Init();delay(50);
+ byte ver=reader.PCD_ReadRegister(MFRC522::VersionReg);readerOk=ver!=0 && ver!=0xFF;
+ Serial.printf("RC522 version: 0x%02X (%s)\n",ver,readerOk?"detected":"NOT detected");
+#if ENABLE_OLED
+ oledA.setI2CAddress(0x3C<<1);oledB.setI2CAddress(0x3D<<1);oledA.begin();oledB.begin();
+#endif
+ WiFi.mode(WIFI_AP);if(!WiFi.softAP(AP_SSID,AP_PASSWORD))Serial.println("ERROR: AP start failed");
+ Serial.print("Open http://");Serial.println(WiFi.softAPIP());
+ const char* headers[]={"X-Requested-With"};server.collectHeaders(headers,1);
+ server.on("/",HTTP_GET,[]{server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
+ server.on("/api/state",HTTP_GET,[]{JsonDocument d;encode(d);d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=RELAY_ENABLED;int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");server.send(200,"text/plain","OK");});
+ server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
+ server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;settimeofday(&tv,nullptr);announce("CLOCK_SET");server.send(200,"text/plain","OK");});
+ server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
+ Serial.println("Ready. Register cards with newline-delimited JSON over USB. Relay defaults OFF.");
+}
+void loop(){
+ if(relayOn&&uint32_t(millis()-relayAt)>=RELAY_MS)relayOff();
+ if(!activeUid.isEmpty()&&uint32_t(millis()-sessionAt)>=SESSION_MS)cancel("TIMEOUT");
+ server.handleClient();
+ while(Serial.available()){
+  char c=Serial.read();if(c=='\r')continue;
+  static bool discard=false;
+  if(c=='\n'){if(!discard&&line.length())serialCommand(line);line="";discard=false;}
+  else if(!discard){if(line.length()<1024)line+=c;else{discard=true;line="";Serial.println("ERROR: line too long");}}
+ }
+ if(readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
+  String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
+  reader.PICC_HaltA();reader.PCD_StopCrypto1();
+  if(uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();scan(uid);}
+ }
+#if ENABLE_OLED
+ static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=500){displayAt=millis();
+  oledA.clearBuffer();oledA.setFont(u8g2_font_5x8_tf);oledA.drawStr(0,9,returning?"RETURN MODE":"BORROW MODE");oledA.drawStr(0,22,status.c_str());oledA.drawStr(0,35,lastUid.c_str());oledA.drawStr(0,48,activeUid.isEmpty()?"Scan user card":"Scan item card");oledA.sendBuffer();
+  oledB.clearBuffer();oledB.setFont(u8g2_font_6x10_tf);int available=0;for(const auto& i:model.items)if(i.borrower.empty())available++;oledB.setCursor(0,12);oledB.print("Available: ");oledB.print(available);oledB.setCursor(0,26);oledB.print("Total: ");oledB.print(model.items.size());oledB.drawStr(0,43,"Web: 192.168.4.1");oledB.drawStr(0,58,storageOk?"Storage OK":"STORAGE ERROR");oledB.sendBuffer();
+ }
+#endif
+}

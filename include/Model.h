@@ -1,0 +1,31 @@
+#pragma once
+#include <string>
+#include <vector>
+#include <stdint.h>
+struct Person { std::string uid, name; int quota; Person(std::string u,std::string n,int q=3):uid(u),name(n),quota(q){} };
+struct Item { std::string uid, name, category, borrower; int64_t due; Item(std::string u,std::string n,std::string c,std::string b="",int64_t d=0):uid(u),name(n),category(c),borrower(b),due(d){} };
+struct Model {
+  std::vector<Person> people;
+  std::vector<Item> items;
+  int person(const std::string& uid) const { for(size_t i=0;i<people.size();++i) if(people[i].uid==uid) return i; return -1; }
+  int item(const std::string& uid) const { for(size_t i=0;i<items.size();++i) if(items[i].uid==uid) return i; return -1; }
+  int borrowed(const std::string& uid) const { int n=0; for(const auto& i:items) if(i.borrower==uid) ++n; return n; }
+  bool addPerson(Person p) { if(people.size()>=20 || person(p.uid)>=0 || item(p.uid)>=0 || p.quota<1 || p.quota>20) return false; people.push_back(p); return true; }
+  bool addItem(Item i) { if(items.size()>=50 || person(i.uid)>=0 || item(i.uid)>=0) return false; items.push_back(i); return true; }
+  // Return an English result code for serial/OLED; the browser provides Chinese labels.
+  std::string transact(const std::string& user,const std::string& tag,bool returning,int64_t now,int days) {
+    int p=person(user), i=item(tag);
+    if(p<0) return "NO_USER";
+    if(i<0) return "UNKNOWN_ITEM";
+    auto& it=items[i];
+    if(returning) {
+      if(it.borrower.empty()) return "NOT_BORROWED";
+      if(it.borrower!=user) return "WRONG_OWNER";
+      it.borrower.clear(); it.due=0; return "RETURNED";
+    }
+    if(!it.borrower.empty()) return "UNAVAILABLE";
+    if(borrowed(user)>=people[p].quota) return "QUOTA_REACHED";
+    it.borrower=user; it.due=now>0 ? now+int64_t(days)*86400 : 0;
+    return "BORROWED";
+  }
+};

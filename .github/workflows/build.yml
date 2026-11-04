@@ -1,0 +1,24 @@
+name: ESP32 firmware and model tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio==6.1.18
+      - name: Test lending rules
+        run: g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/model_test.cpp -o /tmp/model-test && /tmp/model-test
+      - name: Compile both hardware configurations
+        run: pio run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32-firmware
+          path: |
+            .pio/build/*/firmware.bin
+            .pio/build/*/bootloader.bin
+            .pio/build/*/partitions.bin
