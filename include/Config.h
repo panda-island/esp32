@@ -10,7 +10,7 @@ constexpr int LOAN_DAYS=7;
 constexpr char AP_SSID[]="RFID-Lending";
 constexpr char AP_PASSWORD[]="RFID2026demo"; // change before sharing
 #ifndef ENABLE_OLED
-#define ENABLE_OLED 1
+#define ENABLE_OLED 0 // phone web display; no OLED required
 #endif
 
 constexpr uint8_t OLED_ADDRESS=0x3C; // 7-bit SSD1306 address

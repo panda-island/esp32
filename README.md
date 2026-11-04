@@ -1,4 +1,4 @@
-# ESP32 RFID 智慧物品借還整理箱
+# ESP32 RFID 智慧物品借還整理箱（手機螢幕版）
 
 以 **NodeMCU-32S / ESP32-WROOM-32 + RC522 + 繼電器模組** 製作的專題原型。操作：選借出／歸還模式 → 刷已登錄使用者卡 → 繼電器控制電鎖通電 5 秒 → 開門取放物品並刷物品卡 → 儲存紀錄。成功一次後清除身分，每次借還都需重新刷使用者卡。30 秒未完成操作則逾時。解鎖窗口為 5 秒，與 30 秒借還操作時限分開；門開啟後鎖舌重新上鎖不代表門已關上。
 
@@ -9,15 +9,15 @@
 - 每件物品一個標籤；分類統計剩餘量／總量，例如耳機 7/10 需登錄 10 個獨立耳機標籤。
 - 明確選擇借出或歸還，避免重複刷卡變成誤歸還。歸還需原借用人刷卡。
 - 中文離線網頁：狀態、最後 UID、庫存、借用人、應還時間、額度、最近 20 筆成功紀錄。
-- NVS 以單一 JSON key 保存使用者、物品借用狀態與最近紀錄；儲存失敗不觸發繼電器，RAM 狀態還原。載入資料異常時停止借還。
+- NVS 以單一 JSON key 保存使用者、物品借用狀態與最近紀錄；借還儲存失敗時 RAM 狀態還原，不額外解鎖或延長原解鎖窗口。載入資料異常時停止借還。
 - 預設借期 7 天；透過網頁同步瀏覽裝置的時間。斷電後需重新同步，既有應還日期仍保留；未同步的新借用日期顯示「—」，之後同步不會補填。
-- 預設啟用一片 SSD1306 128×64 I²C OLED（0x3C）。同一螢幕顯示英文狀態／UID／庫存／解鎖輸出，完整中文姓名與物品資料在網頁。
+- 預設用手機螢幕：手機連上 ESP32 自建 Wi-Fi 後，以瀏覽器顯示中文狀態、庫存與借還紀錄。無須 OLED、手機 App、SIM 卡或外部路由器。
 
 ## 材料
 
 必備：NodeMCU ESP32、RC522、13.56MHz 相容卡／標籤（至少一張使用者、一張物品）、**3.3V 邏輯相容且內建驅動與續流保護的繼電器模組**、USB 資料線、杜邦線與合適電源。裸繼電器不能直接接 GPIO。
 
-另外需要：一片 SSD1306 128×64 I²C OLED、通電解鎖的低壓直流電鎖、符合電鎖額定電壓與電流的獨立電源。若使用斷電解鎖的磁力鎖，不能直接沿用本程式與 NO 接法。
+另外需要：可連 Wi-Fi 的手機、通電解鎖的低壓直流電鎖、符合電鎖額定電壓與電流的獨立電源。若使用斷電解鎖的磁力鎖，不能直接沿用本程式與 NO 接法。
 
 ## 接線（使用 GPIO 編號，依板上 IO / GPIO 標示）
 
@@ -44,14 +44,14 @@
 
 低壓直流電鎖示例（僅適用「通電解鎖」電鎖）：電鎖電源正極 → COM；NO → 電鎖正極；電鎖負極 → 電鎖電源負極。依鎖廠資料加反向續流二極體／抑制器（普通 DC 線圈二極體陰極接正極），並確認接點與電源額定值。接點側與控制側分開，電鎖電流不要經 ESP32 板。先只聽繼電器動作測試，不接市電；吸合只代表程式成功，未安裝門磁／重量感測器，不能驗證真的取走、放回或關門。
 
-| 單片 OLED | ESP32 |
+| 選配單片 OLED（手機版不用接） | ESP32 |
 |---|---|
 | VCC | 3V3（確認模組支援 3.3V） |
 | GND | GND |
 | SDA | GPIO21 |
 | SCL | GPIO22 |
 
-單片 OLED 使用 **0x3C**。如果模組位址是 0x3D，修改 `include/Config.h` 的 `OLED_ADDRESS`。預設啟用螢幕；暫時沒有螢幕可選 `headless` 編譯環境。SH1106、TFT、1602A 平行 LCD 需更換驅動，不能直接套用。
+單片 OLED 使用 **0x3C**。如果模組位址是 0x3D，修改 `include/Config.h` 的 `OLED_ADDRESS`。目前預設停用 OLED，手機版不接這四條線，也不需 U8g2。若未來加回 OLED，可用 `single-oled` 編譯環境，或在 Arduino IDE 將 `ENABLE_OLED` 改為 1 並安裝 U8g2 2.36.2。SH1106、TFT、1602A 平行 LCD 需更換驅動，不能直接套用。
 
 ### 門鎖操作與接線
 
@@ -66,18 +66,37 @@
 
 ## Windows 安裝、編譯與上傳
 
-建議 VS Code + PlatformIO IDE：
+### Arduino IDE：直接開啟，不用改檔名
 
-1. 從 GitHub「Code → Download ZIP」下載並解壓，使用 VS Code 開啟包含 `platformio.ini` 的資料夾。
-2. 安裝 PlatformIO IDE 擴充功能，等待工具與函式庫下載完成。
-3. 確認 `include/Config.h` 的腳位與繼電器設定，修改 Wi-Fi 密碼。
-4. USB 接 ESP32，在 PlatformIO 選 **nodemcu-32s** 環境，按 Build，再按 Upload。若卡在連線，依板子需要在 Connecting 時按住 BOOT，開始寫入後放開。
-5. 開啟 Serial Monitor，115200 baud。若沒有 COM 埠，依板上 USB 晶片安裝 CP210x 或 CH340 官方驅動，並確認 USB 線可以傳資料。
-6. 預設 **nodemcu-32s** 是單 OLED 版本；無螢幕測試使用 **headless**。上傳前確認 SSD1306 型號與位址。
+1. GitHub「Code → Download ZIP」，解壓縮整份專案。
+2. 開啟 `arduino/RfidLending/RfidLending.ino`。同資料夾中的 `Firmware.cpp`、`Config.h`、`Model.h`、`WebPage.h` 都要保留；主程式在 Firmware.cpp 分頁，設定在 Config.h 分頁。
+3. Arduino IDE「檔案 → 偏好設定 → 額外的開發板管理員網址」加入：
+   `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+4. 開發板管理員搜尋 **esp32 by Espressif Systems**，安裝 **2.0.17**（與本專案 Arduino CI 相同版本），選 **NodeMCU-32S**。
+5. 函式庫管理員安裝 **MFRC522 1.4.12** 與 **ArduinoJson 7.2.1**。手機版本不需要 U8g2；WiFi、SPI、WebServer、Preferences 與 ESP Timer 已由 ESP32 開發板套件提供。
+6. `Config.h` 已預設 `ENABLE_OLED=0`、`RELAY_ENABLED=false`。先保持這兩個設定，用 RC522 加手機測試讀卡與借還，成功後再接門鎖。
+7. USB 資料線接 ESP32，選擇相應 COM 埠，按「驗證」再按「上傳」。若卡在 Connecting，按住 BOOT，開始寫入後放開。
+8. 開啟序列監控視窗，**115200 baud、Newline／新增行**。若無輸出，按 ESP32 的 EN／RESET；若沒有 COM 埠，依板上 USB 晶片安裝 CP210x 或 CH340 官方驅動。
 
-命令列：`pio run -e nodemcu-32s`；`pio run -e nodemcu-32s -t upload`；`pio device monitor -b 115200`。若不想安裝 VS Code，也可先安裝 Python 與 PlatformIO，再使用以上命令。
+Wi-Fi 名稱與密碼是 ESP32 自建熱點的設定，不用填家裡的 Wi-Fi，也不用填手機 IP。你可先保留 `RFID-Lending` / `RFID2026demo`，分享展示前再改密碼（至少 8 個字元）。
 
-此專案是 PlatformIO 結構，不能直接把 `main.cpp` 當作 `.ino` 打開。若使用 Arduino IDE：新建資料夾 `RfidLending`，將 `src/main.cpp` 內容複製成 `RfidLending.ino`，將 `include/` 內三個 `.h` 複製到同資料夾；安裝 Espressif 的 ESP32 board package，選 NodeMCU-32S；安裝 MFRC522 1.4.12、ArduinoJson 7.2.1，以及啟用 OLED 時的 U8g2 2.36.2。此路徑需自行編譯確認；CI 使用下述固定 PlatformIO 組合。
+### PlatformIO
+
+開啟根目錄，安裝 PlatformIO IDE，使用 `nodemcu-32s` 環境。指令：`pio run -e nodemcu-32s`、`pio run -e nodemcu-32s -t upload`、`pio device monitor -b 115200`。此環境預設使用手機顯示，不需 OLED。
+
+### 第一次要改哪些設定？
+
+| 設定 | 開始測試時 |
+|---|---|
+| `ENABLE_OLED` | 已設 0，不需接 OLED |
+| `RELAY_ENABLED` | 先保持 false，避免未確認門鎖接法就動作 |
+| `AP_SSID` / `AP_PASSWORD` | 可先保留預設；這是 ESP32 發出的 Wi-Fi |
+| RFID 腳位 | 照下列接線表接線就不用改 |
+| 卡片 UID | 不寫死在程式；上傳後用序列埠登錄實際卡號 |
+| `RELAY_ACTIVE_LOW` | 門鎖測試前依模組觸發極性設定 |
+
+測試門鎖時，先確認模組可由 3.3V 控制、額定供電與通電解鎖的電鎖接法，再將 `RELAY_ENABLED` 改為 true 並重新上傳。解鎖時間 `RELAY_MS=5000`，代表 5 秒。
+
 
 ## 第一次登錄與操作
 
@@ -96,9 +115,9 @@
 
 支援 4、7、10-byte UID（8、14、20 個十六進位字元）。名稱／分類最多 48 UTF-8 bytes。登錄成功回覆 `REGISTERED`。登錄目前是新增，不提供刪除／改名，避免誤刪借用關係。
 
-3. 手機或電腦連到 ESP32 Wi-Fi **RFID-Lending**，初始密碼 **RFID2026demo**（以你修改後設定為準）。沒有網際網路是正常的，選擇保持連線。
-4. 開啟 **http://192.168.4.1**，按「同步本機時間」，確認本機日期正確。
-5. 選「借出模式」，刷使用者卡，再刷物品卡。合法使用者卡會先解鎖 5 秒（須已啟用繼電器）；開門後刷物品，借出成功時庫存減少，物品卡不會再次觸發解鎖。
+3. 手機或電腦連到 ESP32 Wi-Fi **RFID-Lending**，初始密碼 **RFID2026demo**（以你修改後設定為準）。沒有網際網路是正常的，選擇保持連線／仍然使用此網路。手機若自動切回行動網路，暫時關閉行動數據再測試。
+4. 在瀏覽器網址列輸入 **http://192.168.4.1**（不是搜尋關鍵字，不用 HTTPS），按「同步本機時間」，確認本機日期正確。
+5. 選「借出模式」，刷使用者卡，再刷物品卡。未啟用繼電器時只測資料登記；啟用後合法使用者卡會先解鎖 5 秒；開門後刷物品，借出成功時庫存減少，物品卡不會再次觸發解鎖。
 6. 歸還時選「歸還模式」，原使用者刷卡，再刷同件物品。成功後額度與庫存恢復。
 
 也可從 USB 切換模式與匯出資料：
@@ -125,9 +144,11 @@
 
 `g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/model_test.cpp -o model-test` 後執行，檢查額度、UID 衝突、重複借出、歸還權限與日期。
 
-GitHub Actions 會執行邏輯測試並以 PlatformIO 編譯單 OLED 與無螢幕兩種環境，成功後在該次 Actions 的 Artifacts 提供 `esp32-firmware`。其中 `firmware.bin` 是 app 分割區映像，**不可直接從位址 0x0 寫入**；建議用 PlatformIO Upload 完整上傳。
+GitHub Actions 會執行邏輯測試並以 PlatformIO 編譯手機顯示版本，並另用 Arduino CLI + ESP32 2.0.17 實際編譯可直接開啟的 Arduino sketch，成功後在該次 Actions 的 Artifacts 提供 `esp32-firmware`。其中 `firmware.bin` 是 app 分割區映像，**不可直接從位址 0x0 寫入**；建議用 PlatformIO Upload 完整上傳。
 
-硬體尚需依 [驗收清單](docs/acceptance.md) 測試。編譯通過不代表 RC522、繼電器、螢幕與電鎖已實機驗證。
+硬體尚需依 [驗收清單](docs/acceptance.md) 測試。編譯通過不代表 RC522、手機連線、繼電器與電鎖已實機驗證。
+
+維護者修改 src 或 include 後，執行 `python tools/export_arduino.py` 同步 Arduino sketch；CI 會檢查是否過期。使用 Arduino IDE 的同學直接修改 sketch 資料夾中的 Config.h 即可。
 
 ## 參考
 
@@ -136,4 +157,4 @@ GitHub Actions 會執行邏輯測試並以 PlatformIO 編譯單 OLED 與無螢�
 - [ESP32 datasheet](https://documentation.espressif.com/esp32_datasheet_en.html)
 - [U8g2](https://github.com/olikraus/u8g2)
 
-舊版雙螢幕概念圖不再代表目前版本；目前硬體配置以本接線表為準。
+舊版 OLED 概念圖不代表目前手機版；目前硬體配置以本接線表為準。
