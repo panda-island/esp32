@@ -26,6 +26,7 @@ String status="READY", activeUid, lastUid, lastScanUid, line;
 bool returning=false, readerOk=false, storageOk=false;
 std::atomic<bool> relayOn{false};
 esp_timer_handle_t lockTimer=nullptr;
+esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t sessionAt=0, lastScanAt=0;
 int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
 void announce(const String& s){status=s;Serial.println(s);}
@@ -57,6 +58,16 @@ bool load(){
  model=next;return true;
 }
 void relayOff(){digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);relayOn=false;}
+void buzzerOff(){digitalWrite(BUZZER_PIN,(!BUZZER_PASSIVE && BUZZER_ACTIVE_LOW)?HIGH:LOW);}
+void buzzerTimeout(void*){buzzerOff();}
+void beepOnce(){
+ if(!BUZZER_ENABLED)return;
+ if(BUZZER_PASSIVE){tone(BUZZER_PIN,BUZZER_HZ,BUZZER_MS);return;}
+ if(!buzzerTimer)return;
+ esp_timer_stop(buzzerTimer); // already stopped is harmless
+ digitalWrite(BUZZER_PIN,BUZZER_ACTIVE_LOW?LOW:HIGH);
+ if(esp_timer_start_once(buzzerTimer,uint64_t(BUZZER_MS)*1000)!=ESP_OK)buzzerOff();
+}
 // The timer callback runs independently of the web/reader loop.
 void lockTimeout(void*){relayOff();}
 bool unlockDoor(){
@@ -123,6 +134,13 @@ void setup(){
  // External pull-up/down is still needed to keep the relay inactive during reset.
  digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);pinMode(RELAY_PIN,OUTPUT);relayOff();
  Serial.begin(115200);line.reserve(1024);
+ if(BUZZER_ENABLED){
+  digitalWrite(BUZZER_PIN,(!BUZZER_PASSIVE && BUZZER_ACTIVE_LOW)?HIGH:LOW);pinMode(BUZZER_PIN,OUTPUT);buzzerOff();
+  if(!BUZZER_PASSIVE){
+   esp_timer_create_args_t args={};args.callback=buzzerTimeout;args.dispatch_method=ESP_TIMER_TASK;args.name="scan-beep";
+   if(esp_timer_create(&args,&buzzerTimer)!=ESP_OK){buzzerTimer=nullptr;Serial.println("ERROR: buzzer timer unavailable; buzzer disabled");}
+  }
+ }
  if(RELAY_ENABLED){esp_timer_create_args_t args={};args.callback=lockTimeout;args.dispatch_method=ESP_TIMER_TASK;args.name="door-lock";if(esp_timer_create(&args,&lockTimer)!=ESP_OK){lockTimer=nullptr;Serial.println("ERROR: door timer unavailable; unlock disabled");}}
  storageOk=prefs.begin("rfidbox",false);if(storageOk)storageOk=load();if(!storageOk)announce("STORAGE_ERROR");
  SPI.begin(RFID_SCK,RFID_MISO,RFID_MOSI,RFID_SS);reader.PCD_Init();delay(50);
@@ -156,7 +174,7 @@ void loop(){
  if(readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
   String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
-  if(uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();scan(uid);}
+  if(uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
  }
 #if ENABLE_OLED
  static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();
