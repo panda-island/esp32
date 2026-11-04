@@ -14,3 +14,6 @@ constexpr char AP_PASSWORD[]="RFID2026demo"; // change before sharing
 #endif
 
 constexpr uint8_t OLED_ADDRESS=0x3C; // 7-bit SSD1306 address
+
+// Only this public dashboard origin may read/control the local device via CORS.
+constexpr char DASHBOARD_ORIGIN[]="https://panda-island.github.io";

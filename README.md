@@ -98,6 +98,21 @@ Wi-Fi 名稱與密碼是 ESP32 自建熱點的設定，不用填家裡的 Wi-Fi�
 測試門鎖時，先確認模組可由 3.3V 控制、額定供電與通電解鎖的電鎖接法，再將 `RELAY_ENABLED` 改為 true 並重新上傳。解鎖時間 `RELAY_MS=5000`，代表 5 秒。
 
 
+
+## GitHub Pages 手機網站
+
+公開介面：**https://panda-island.github.io/rfid/**。網站來源同步在此專案的 `site/`，部署到 `panda-island.github.io` 儲存庫的 `rfid/` 資料夾。
+
+1. 先更新 ESP32 韌體（本次新增受限 CORS 與 OPTIONS，舊韌體無法直接供 GitHub 網站讀取）。Arduino 使用 `arduino/RfidLending/` 完整資料夾。
+2. 手機先有網路並開啟 GitHub 網站，等「已可離線開啟此頁」。
+3. 切換至 RFID-Lending Wi-Fi，保持該 Wi-Fi 連線，回到網頁按「連線」。
+4. 支援區域網路存取的瀏覽器可在授權後直接讀取 HTTP 裝置；Chrome 新版本提供此權限。不同手機與瀏覽器不保證相同支援，若無法連線，使用「開啟 ESP32 本機介面」到 http://192.168.4.1 操作。
+5. 也可將 USB `{"cmd":"status"}` 的 JSON 輸出另存檔案，在 GitHub 網站匯入離線快照；快照不能控制裝置或匯回 ESP32。頁面清楚區分「裝置已連線／資料快照／尚未連線」。
+
+網站沒有雲端借還資料庫；資料仍由 ESP32 NVS 保存，同一區域網路內直接讀取。不能從外地透過 GitHub Pages 遠端開門。GitHub Pages 的 HTTPS 不代表 ESP32 本機 HTTP 已加密。CORS 僅允許 `https://panda-island.github.io`，不使用萬用來源；既有實體刷卡解鎖流程維持不變，網站不提供直接解鎖 API。公開儲存庫只放靜態頁面，不放借用人、實際卡號、密碼或借還紀錄。
+
+參考：[Chrome 區域網路存取](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access)。
+
 ## 第一次登錄與操作
 
 1. 序列監控輸出 RC522 detected。將卡片靠近 RC522，記下 `UID: A1B2C3D4`。移開後才刷下一張；同 UID 2 秒內忽略。卡片先登錄才能借還。

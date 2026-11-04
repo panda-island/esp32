@@ -103,7 +103,22 @@ void serialCommand(const String& input){
  if(!save()){model=before;announce("SAVE_FAILED");return;}
  cancel("REGISTERED");
 }
-bool localPost(){if(server.header("X-Requested-With")!="RFID"){server.send(403,"text/plain","Missing RFID header");return false;}return true;}
+// Browser CORS is scoped to our dashboard origin. Local access still works offline.
+bool allowBrowserOrigin(){
+ String origin=server.header("Origin");
+ String localOrigin=String("http://")+WiFi.softAPIP().toString();
+ if(!origin.isEmpty() && origin!=DASHBOARD_ORIGIN && origin!=localOrigin){server.send(403,"text/plain","Origin not allowed");return false;}
+ if(origin==DASHBOARD_ORIGIN){
+  server.sendHeader("Access-Control-Allow-Origin",DASHBOARD_ORIGIN);
+  server.sendHeader("Vary","Origin");
+  server.sendHeader("Access-Control-Allow-Methods","GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers","Content-Type, X-Requested-With");
+  server.sendHeader("Access-Control-Allow-Private-Network","true");
+ }
+ return true;
+}
+bool localPost(){if(!allowBrowserOrigin())return false;if(server.header("X-Requested-With")!="RFID"){server.send(403,"text/plain","Missing RFID header");return false;}return true;}
+
 void setup(){
  // External pull-up/down is still needed to keep the relay inactive during reset.
  digitalWrite(RELAY_PIN,RELAY_ACTIVE_LOW?HIGH:LOW);pinMode(RELAY_PIN,OUTPUT);relayOff();
@@ -118,12 +133,14 @@ void setup(){
 #endif
  WiFi.mode(WIFI_AP);if(!WiFi.softAP(AP_SSID,AP_PASSWORD))Serial.println("ERROR: AP start failed");
  Serial.print("Open http://");Serial.println(WiFi.softAPIP());
- const char* headers[]={"X-Requested-With"};server.collectHeaders(headers,1);
+ const char* headers[]={"X-Requested-With","Origin"};server.collectHeaders(headers,2);
  server.on("/",HTTP_GET,[]{server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
- server.on("/api/state",HTTP_GET,[]{JsonDocument d;encode(d);d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=RELAY_ENABLED;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=RELAY_ENABLED;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
  server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
  server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;settimeofday(&tv,nullptr);announce("CLOCK_SET");server.send(200,"text/plain","OK");});
+ const char* apiPaths[]={"/api/state","/mode","/cancel","/clock"};
+ for(const char* path:apiPaths)server.on(path,HTTP_OPTIONS,[]{if(allowBrowserOrigin())server.send(204,"text/plain","");});
  server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
  Serial.println("Ready. Register cards with newline-delimited JSON over USB. Relay defaults OFF.");
 }
