@@ -36,6 +36,6 @@ jobs:
         run: |
           arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core install esp32:esp32@2.0.17 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli lib install "MFRC522@1.4.12" "ArduinoJson@7.2.1"
+          arduino-cli lib install "MFRC522@1.4.12" "ArduinoJson@7.2.1" "Adafruit NeoPixel@1.15.2"
       - name: Compile ready-to-open Arduino sketch
         run: arduino-cli compile --fqbn esp32:esp32:nodemcu-32s arduino/RfidLending

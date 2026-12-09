@@ -12,6 +12,19 @@ struct Model {
   int borrowed(const std::string& uid) const { int n=0; for(const auto& i:items) if(i.borrower==uid) ++n; return n; }
   bool addPerson(Person p) { if(people.size()>=20 || person(p.uid)>=0 || item(p.uid)>=0 || p.quota<1 || p.quota>20) return false; people.push_back(p); return true; }
   bool addItem(Item i) { if(items.size()>=50 || person(i.uid)>=0 || item(i.uid)>=0) return false; items.push_back(i); return true; }
+  const char* removeCard(const std::string& uid) {
+    int itemIndex = item(uid);
+    if (itemIndex >= 0) {
+      if (!items[itemIndex].borrower.empty()) return "ITEM_STILL_BORROWED";
+      items.erase(items.begin() + itemIndex);
+      return nullptr;
+    }
+    int personIndex = person(uid);
+    if (personIndex < 0) return "UID_NOT_FOUND";
+    if (borrowed(uid) > 0) return "USER_HAS_LOANS";
+    people.erase(people.begin() + personIndex);
+    return nullptr;
+  }
   // Return an English result code for serial/OLED; the browser provides Chinese labels.
   std::string transact(const std::string& user,const std::string& tag,bool returning,int64_t now,int days) {
     int p=person(user), i=item(tag);
