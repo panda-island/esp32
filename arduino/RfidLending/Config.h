@@ -12,7 +12,7 @@ constexpr bool BUZZER_ACTIVE_LOW=false; // NPN low-side driver
 constexpr bool BUZZER_PASSIVE=false; // true only for a passive buzzer
 constexpr unsigned int BUZZER_HZ=2400;
 constexpr unsigned long BUZZER_MS=100;
-constexpr unsigned long RELAY_MS=2500, REPEAT_MS=2000;
+constexpr unsigned long RELAY_MS=2000, REPEAT_MS=2000, SESSION_MS=30000;
 constexpr int LOAN_DAYS=7;
 constexpr char AP_SSID[]="RFID-Lending";
 constexpr char AP_PASSWORD[]="RFID2026demo"; // change before sharing

@@ -29,16 +29,32 @@ bool returning=false, readerOk=false, storageOk=false;
 bool relayConfigured = false;
 bool relayActiveLow = false;
 std::atomic<bool> relayOn{false};
+std::atomic<bool> readerRecoveryRequested{false};
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t lastScanAt=0;
+uint32_t userScanAt=0;
+constexpr uint32_t CAPTURE_WINDOW_MS = 20000;
+uint32_t captureStartedAt = 0;
+bool captureArmed = false;
+String capturedUid;
+uint32_t captureRemainingMs() {
+  if (!captureArmed) return 0;
+  const uint32_t elapsed = millis() - captureStartedAt;
+  return elapsed < CAPTURE_WINDOW_MS ? CAPTURE_WINDOW_MS - elapsed : 0;
+}
 uint32_t successFlashAt=0;
 bool successFlashActive = false;
 Adafruit_NeoPixel statusStrip(STATUS_PIXEL_COUNT, STATUS_PIXEL_PIN, NEO_GRB + NEO_KHZ800);
+constexpr uint16_t MAX_STATUS_PIXELS = 1000;
+uint16_t savedPixelCount = STATUS_PIXEL_COUNT;
 constexpr uint32_t RED_ERROR_FLASH_MS = 200;
 constexpr uint8_t RED_ERROR_FLASH_COUNT = 3;
 uint32_t errorFlashAt = 0;
 bool errorFlashActive = false;
+bool timeoutFlash = false;
+constexpr uint32_t SESSION_WARNING_MS = 3000;
+uint32_t sessionRemainingMs();
 int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
 void announce(const String& s) {
   status = s;
@@ -46,9 +62,10 @@ void announce(const String& s) {
   if (s == "LOCK_ERROR" || s == "STORAGE_ERROR" || s == "SAVE_FAILED" ||
       s == "UNKNOWN_CARD" || s == "UNKNOWN_ITEM" || s == "NO_USER" ||
       s == "NOT_BORROWED" || s == "WRONG_OWNER" || s == "UNAVAILABLE" ||
-      s == "QUOTA_REACHED") {
+      s == "QUOTA_REACHED" || s == "TIMEOUT") {
     errorFlashAt = millis();
     errorFlashActive = true;
+    timeoutFlash = s == "TIMEOUT";
   }
 }
 bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!=20)return false;for(char c:s)if(!isxdigit(static_cast<unsigned char>(c)))return false;return true;}
@@ -90,12 +107,18 @@ void startSuccessFlash() {
 void updateStatusLeds() {
   const uint32_t red = Adafruit_NeoPixel::Color(255, 0, 0);
   const uint32_t green = Adafruit_NeoPixel::Color(0, 255, 0);
+  const uint32_t white = Adafruit_NeoPixel::Color(85, 85, 85);
+  const uint32_t yellow = Adafruit_NeoPixel::Color(128, 127, 0);
   constexpr uint32_t off = 0;
   static uint32_t displayedColor = off;
 
   const uint32_t now = millis();
   const bool waitingForUser = readerOk && storageOk && activeUid.isEmpty();
-  uint32_t color = !waitingForUser && relayOn.load() ? green : off;
+  uint32_t color = activeUid.isEmpty() ? off : white;
+  const uint32_t remainingMs = sessionRemainingMs();
+  if (remainingMs > 0 && remainingMs <= SESSION_WARNING_MS) {
+    color = ((SESSION_WARNING_MS - remainingMs) / 250) % 2 == 0 ? yellow : off;
+  }
 
   const uint32_t successElapsed = now - successFlashAt;
   if (successFlashActive && successElapsed >= 6 * 180) successFlashActive = false;
@@ -107,7 +130,7 @@ void updateStatusLeds() {
   }
   if (errorFlashActive) {
     const bool firstHalf = (errorElapsed / RED_ERROR_FLASH_MS) % 2 == 0;
-    color = waitingForUser != firstHalf ? red : off;
+    color = timeoutFlash ? (firstHalf ? yellow : off) : (waitingForUser != firstHalf ? red : off);
   }
 
   constexpr uint32_t waitingPauseMs = 500;
@@ -158,7 +181,10 @@ void beepOnce(){
  if(esp_timer_start_once(buzzerTimer,uint64_t(BUZZER_MS)*1000)!=ESP_OK)buzzerOff();
 }
 // The timer callback runs independently of the web/reader loop.
-void lockTimeout(void*){setLockOutput(false);}
+void lockTimeout(void*) {
+  setLockOutput(false);
+  readerRecoveryRequested.store(true);
+}
 bool unlockDoor(){
  if(!relayConfigured)return true; // allow bench demonstration without a lock
  if(!lockTimer)return false;
@@ -168,11 +194,36 @@ bool unlockDoor(){
  return true;
 }
 void cancel(const String& msg){activeUid="";announce(msg);}
+uint32_t sessionRemainingMs() {
+  if (activeUid.isEmpty()) return 0;
+  const uint32_t elapsed = millis() - userScanAt;
+  return elapsed < SESSION_MS ? SESSION_MS - elapsed : 0;
+}
+void expireSession() {
+  if (!activeUid.isEmpty() && sessionRemainingMs() == 0) cancel("TIMEOUT");
+}
 void scan(const String& uid){
+ if (captureArmed) {
+  const bool stillWaiting = captureRemainingMs() > 0;
+  captureArmed = false;
+  if (!stillWaiting) return;
+  capturedUid = uid;
+  lastUid = uid;
+  Serial.println("UID: " + uid + " (registration)");
+  return;
+ }
+ expireSession();
  lastUid=uid;Serial.println("UID: "+uid);
  if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
- if(p>=0){if(!unlockDoor()){cancel("LOCK_ERROR");return;}activeUid=uid;announce("IDENTIFIED");return;}
+ if(p>=0){
+  if(!unlockDoor()){cancel("LOCK_ERROR");return;}
+  activeUid=uid;
+  userScanAt=millis();
+  startSuccessFlash();
+  announce("IDENTIFIED");
+  return;
+ }
  if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
  if(activeUid.isEmpty()){announce("NO_USER");return;}
  Model before=model;auto priorEvents=events;
@@ -187,11 +238,44 @@ void scan(const String& uid){
  }
  announce(result.c_str());
 }
+void initializeReader() {
+  reader.PCD_Init();
+  delay(50);
+  const byte version = reader.PCD_ReadRegister(MFRC522::VersionReg);
+  readerOk = version != 0 && version != 0xFF;
+  Serial.printf("RC522 version: 0x%02X (%s)\n", version, readerOk ? "detected" : "NOT detected");
+}
+void resetReader() {
+  pinMode(RFID_RST, OUTPUT);
+  digitalWrite(RFID_RST, LOW);
+  delay(2);
+  digitalWrite(RFID_RST, HIGH);
+  delay(50);
+  initializeReader();
+  Serial.println(readerOk ? "RFID_RESET_OK" : "RFID_RESET_FAILED");
+}
+bool recoverReaderAfterUnlock() {
+  constexpr uint32_t settleMs = 150;
+  static bool pending = false;
+  static uint32_t requestedAt = 0;
+  const uint32_t now = millis();
+  if (readerRecoveryRequested.exchange(false)) {
+    requestedAt = now;
+    pending = true;
+  }
+  if (pending && uint32_t(now - requestedAt) >= settleMs) {
+    pending = false;
+    Serial.println("RFID_AUTO_RESET: relay released");
+    resetReader();
+  }
+  return pending;
+}
 void serialCommand(const String& input){
  JsonDocument d;if(deserializeJson(d,input)){Serial.println("ERROR: JSON required; see README");return;}
  String cmd=d["cmd"].as<String>();
+ if(cmd=="rfid_reset"){resetReader();lastScanUid="";return;}
  if(cmd=="status"){JsonDocument out;encode(out);serializeJson(out,Serial);Serial.println();return;}
- if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");return;}
+ if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}return;}
  if(cmd=="cancel"){cancel("CANCELLED");return;}
  if (cmd == "relay_config") {
    String trigger = d["trigger"].as<String>();
@@ -247,16 +331,164 @@ bool allowBrowserOrigin(){
  return true;
 }
 bool localPost(){if(!allowBrowserOrigin())return false;if(server.header("X-Requested-With")!="RFID"){server.send(403,"text/plain","Missing RFID header");return false;}return true;}
+void sendCardEditResult(int code, const char* message) {
+  server.send(code, "text/plain; charset=utf-8", message);
+}
+bool authorizeAdminWrite() {
+  const String localOrigin = String("http://") + WiFi.softAPIP().toString();
+  if (server.hostHeader() != WiFi.softAPIP().toString() ||
+      server.header("Origin") != localOrigin || server.header("X-Requested-With") != "RFID") {
+    sendCardEditResult(403, "請在 ESP32 本機網頁操作。");
+    return false;
+  }
+  if (!storageOk) {
+    sendCardEditResult(503, "儲存空間異常，無法修改。");
+    return false;
+  }
+  return true;
+}
+void handleCardCapture() {
+  if (!authorizeAdminWrite()) return;
+  const String action = server.arg("action");
+  if (action == "cancel") {
+    captureArmed = false;
+    capturedUid = "";
+    sendCardEditResult(200, "已取消讀取。");
+    return;
+  }
+  if (action != "start") { sendCardEditResult(400, "未知操作。"); return; }
+  expireSession();
+  if (!activeUid.isEmpty() || relayOn.load()) {
+    sendCardEditResult(409, "請先結束借還，等解鎖輸出關閉後再讀取新卡。");
+    return;
+  }
+  if (!readerOk) { sendCardEditResult(503, "未偵測到讀卡器。"); return; }
+  capturedUid = "";
+  captureStartedAt = millis();
+  captureArmed = true;
+  sendCardEditResult(200, "請在 20 秒內靠近要登錄的卡片。");
+}
+void savePixelCount() {
+  if (!authorizeAdminWrite()) return;
+  const String value = server.arg("count");
+  bool digits = value.length() > 0 && value.length() <= 4;
+  for (char c : value) digits = digits && isDigit(c);
+  const long count = value.toInt();
+  if (!digits || count < 1 || count > MAX_STATUS_PIXELS) {
+    sendCardEditResult(400, "請輸入 1～1000 的整數。");
+    return;
+  }
+  if (count != savedPixelCount) {
+    const auto newCount = static_cast<uint16_t>(count);
+    if (prefs.putUShort("pixel_count", newCount) != sizeof(newCount)) {
+      sendCardEditResult(500, "燈條設定儲存失敗。");
+      return;
+    }
+    savedPixelCount = newCount;
+  }
+  sendCardEditResult(200, "燈條顆數已儲存，請按 EN／RESET 使設定生效。");
+}
+void manageRegisteredCard() {
+  if (!authorizeAdminWrite()) return;
+  String uid = server.arg("uid");
+  uid.toUpperCase();
+  if (!validUid(uid)) { sendCardEditResult(400, "請先選擇或刷讀 RFID 卡片。"); return; }
+  const String action = server.arg("action");
+  const int itemIndex = model.item(uid.c_str());
+  const int personIndex = model.person(uid.c_str());
+  if (action == "delete") {
+    const Model before = model;
+    if (const char* error = model.removeCard(uid.c_str())) {
+      const String reason(error);
+      if (reason == "ITEM_STILL_BORROWED") sendCardEditResult(409, "物品仍在借用中，請先歸還。");
+      else if (reason == "USER_HAS_LOANS") sendCardEditResult(409, "這位使用者仍有未還物品。");
+      else sendCardEditResult(404, "找不到這張卡，請重新整理。");
+      return;
+    }
+    if (!save()) {
+      model = before;
+      sendCardEditResult(500, "儲存失敗，已恢復原資料。");
+      return;
+    }
+    if (activeUid == uid) cancel("DELETED");
+    if (capturedUid == uid) capturedUid = "";
+    sendCardEditResult(200, "卡片已刪除。");
+    return;
+  }
+  const bool adding = action == "add";
+  if (!adding && action != "edit") { sendCardEditResult(400, "未知操作。"); return; }
+  if (adding && (itemIndex >= 0 || personIndex >= 0)) {
+    sendCardEditResult(409, "這張卡已登錄，請在清單中編輯。");
+    return;
+  }
+  if (adding && uid != capturedUid) {
+    sendCardEditResult(409, "請重新刷卡取得 UID。");
+    return;
+  }
+  if (!adding && itemIndex < 0 && personIndex < 0) {
+    sendCardEditResult(404, "找不到這張卡，請重新整理。");
+    return;
+  }
+  String name = server.arg("name");
+  name.trim();
+  if (!validText(name)) {
+    sendCardEditResult(400, "名稱需為 1～48 個 UTF-8 位元組（約 16 個中文字）。");
+    return;
+  }
+  const String kind = server.arg("kind");
+  if (adding && kind != "item" && kind != "user") {
+    sendCardEditResult(400, "請選擇物品卡或使用者卡。");
+    return;
+  }
+  const Model before = model;
+  if (itemIndex >= 0 || (adding && kind == "item")) {
+    String category = server.arg("category");
+    category.trim();
+    if (!validText(category)) {
+      sendCardEditResult(400, "分類需為 1～48 個 UTF-8 位元組。");
+      return;
+    }
+    if (adding) {
+      if (!model.addItem({uid.c_str(), name.c_str(), category.c_str()})) {
+        sendCardEditResult(409, "物品卡已達 50 張上限。");
+        return;
+      }
+    } else {
+      model.items[itemIndex].name = name.c_str();
+      model.items[itemIndex].category = category.c_str();
+    }
+  } else {
+    const String quotaText = server.arg("quota");
+    bool digits = quotaText.length() > 0 && quotaText.length() <= 2;
+    for (char c : quotaText) digits = digits && isDigit(c);
+    const int quota = quotaText.toInt();
+    if (!digits || quota < 1 || quota > 20) {
+      sendCardEditResult(400, "借用額度須為 1～20 的整數。");
+      return;
+    }
+    if (adding) {
+      if (!model.addPerson({uid.c_str(), name.c_str(), quota})) {
+        sendCardEditResult(409, "使用者卡已達 20 張上限。");
+        return;
+      }
+    } else {
+      model.people[personIndex].name = name.c_str();
+      model.people[personIndex].quota = quota;
+    }
+  }
+  if (!save()) {
+    model = before;
+    sendCardEditResult(500, "儲存失敗，已恢復原資料。");
+    return;
+  }
+  if (adding) capturedUid = "";
+  sendCardEditResult(200, adding ? "卡片已新增。" : "已儲存。");
+}
 
 void setup(){
  // Leave GPIO26 as an input until a trigger has been selected.
  pinMode(RELAY_PIN,INPUT);
- statusStrip.begin();
- statusStrip.setBrightness(STATUS_PIXEL_BRIGHTNESS);
- statusStrip.clear();
- statusStrip.show();
  setLockOutput(false);
- updateStatusLeds();
  Serial.begin(115200);line.reserve(1024);
  if(BUZZER_ENABLED){
   pinMode(BUZZER_PIN,OUTPUT);buzzerOff();
@@ -266,6 +498,15 @@ void setup(){
   }
  }
  storageOk=prefs.begin("rfidbox",false);if(storageOk)storageOk=load();if(!storageOk)announce("STORAGE_ERROR");
+ if (storageOk) {
+   const uint16_t count = prefs.getUShort("pixel_count", STATUS_PIXEL_COUNT);
+   if (count > 0 && count <= MAX_STATUS_PIXELS) savedPixelCount = count;
+ }
+ if (savedPixelCount != statusStrip.numPixels()) statusStrip.updateLength(savedPixelCount);
+ statusStrip.begin();
+ statusStrip.setBrightness(STATUS_PIXEL_BRIGHTNESS);
+ statusStrip.clear();
+ statusStrip.show();
  String relayTrigger = "off";
  if (storageOk && prefs.isKey("relay_trigger")) {
    relayTrigger = prefs.getString("relay_trigger", "off");
@@ -290,9 +531,8 @@ void setup(){
  } else {
    Serial.println("Relay output off. Use relay_config over USB to set the trigger.");
  }
- SPI.begin(RFID_SCK,RFID_MISO,RFID_MOSI,RFID_SS);reader.PCD_Init();delay(50);
- byte ver=reader.PCD_ReadRegister(MFRC522::VersionReg);readerOk=ver!=0 && ver!=0xFF;
- Serial.printf("RC522 version: 0x%02X (%s)\n",ver,readerOk?"detected":"NOT detected");
+ SPI.begin(RFID_SCK,RFID_MISO,RFID_MOSI,RFID_SS);
+ initializeReader();
 #if ENABLE_OLED
  oled.setI2CAddress(OLED_ADDRESS<<1);oled.begin();
 #endif
@@ -300,8 +540,11 @@ void setup(){
  Serial.print("Open http://");Serial.println(WiFi.softAPIP());
  const char* headers[]={"X-Requested-With","Origin"};server.collectHeaders(headers,2);
  server.on("/",HTTP_GET,[]{server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
- server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
- server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}returning=v=="return";cancel("MODE_CHANGED");server.send(200,"text/plain","OK");});
+ server.on("/api/admin/card", HTTP_POST, manageRegisteredCard);
+ server.on("/api/admin/capture", HTTP_POST, handleCardCapture);
+ server.on("/api/admin/strip", HTTP_POST, savePixelCount);
+ server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";d["sessionRemainingMs"]=sessionRemainingMs();d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
  server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;settimeofday(&tv,nullptr);announce("CLOCK_SET");server.send(200,"text/plain","OK");});
  const char* apiPaths[]={"/api/state","/mode","/cancel","/clock"};
@@ -310,6 +553,7 @@ void setup(){
  Serial.println("Ready. Manage cards with newline-delimited JSON over USB.");
 }
 void loop(){
+ expireSession();
  updateStatusLeds();
  server.handleClient();
  while(Serial.available()){
@@ -318,10 +562,11 @@ void loop(){
   if(c=='\n'){if(!discard&&line.length())serialCommand(line);line="";discard=false;}
   else if(!discard){if(line.length()<1024)line+=c;else{discard=true;line="";Serial.println("ERROR: line too long");}}
  }
- if(readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
+ if (captureArmed && !captureRemainingMs()) captureArmed = false;
+ if(!recoverReaderAfterUnlock()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
   String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
-  if(uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
+  if(captureArmed||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
  }
 #if ENABLE_OLED
  static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();

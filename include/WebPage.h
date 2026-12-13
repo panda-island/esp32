@@ -60,6 +60,8 @@ h2 { font-size: 1.2rem; line-height: 1.35; }
 .operation-status { margin-top: 12px; font-size: clamp(1.3rem, 3.5vw, 1.875rem); font-weight: 800; line-height: 1.35; }
 .operation-status[data-tone="warning"] { color: #ffe4aa; }
 .session { margin-block: 8px 16px; color: #e7f4ec; }
+.countdown { margin-bottom: 12px; padding: 8px 12px; border: 1px solid #a6c6b7; border-radius: 10px; color: #fff; font-weight: 750; font-variant-numeric: tabular-nums; }
+.countdown[data-urgent="true"] { background: #ffe4aa; color: #432b0b; }
 .modes, .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .actions { margin-top: 8px; }
 button, input { font: inherit; }
@@ -72,8 +74,20 @@ button[aria-pressed="true"] { background: var(--lime); border-color: var(--lime)
 .actions button { color: #e7f4ec; font-weight: 550; border-color: transparent; text-decoration: underline; text-underline-offset: .25em; }
 button:disabled { cursor: default; opacity: .68; }
 button:active:enabled { filter: brightness(.85); }
-@media (hover: hover) { button:hover:enabled { background: #255a4e; } button[aria-pressed="true"]:hover:enabled { background: #eefbd8; } }
+@media (hover: hover) { .operation button:hover:enabled { background: #255a4e; } .operation button[aria-pressed="true"]:hover:enabled { background: #eefbd8; } }
 .feedback { margin-top: 10px; color: #ffdfad; }
+.connection-button { border: 0; min-height: 44px; }
+.connection-button:hover:enabled { background: var(--soft); }
+.admin { margin-top: 16px; }
+.admin form { display: grid; gap: 12px; margin-top: 16px; max-width: 32rem; }
+.admin label { display: grid; gap: 4px; font-weight: 700; min-width: 0; }
+.admin input, .admin select { min-height: 44px; width: 100%; border: 1px solid #829b8d; border-radius: 8px; padding: 8px; font: inherit; background: white; color: var(--ink); }
+.admin button { background: var(--accent); color: white; padding-inline: 14px; }
+.admin p { overflow-wrap: anywhere; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.admin .danger-button { background: var(--danger); }
+.admin .quiet-button { background: var(--soft); color: var(--accent); border-color: #829b8d; }
+.admin output { min-height: 1.6em; font-variant-numeric: tabular-nums; }
 .summary-panel { display: flex; flex-direction: column; }
 .summary {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -135,7 +149,7 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
 <header class="top">
   <div class="wrap top-inner">
     <div class="brand"><span class="brand-mark" aria-hidden="true">借</span><span>借物所</span></div>
-    <span id="connection" class="badge" data-state="loading">正在讀取裝置</span>
+    <button type="button" id="connection" class="badge connection-button" data-state="loading" aria-controls="card-admin" aria-expanded="false">正在讀取裝置</button>
   </div>
 </header>
 <main class="wrap">
@@ -146,6 +160,7 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
       <h2 id="operation-title" class="operation-title">借還操作</h2>
       <p id="msg" class="operation-status" role="status" aria-atomic="true">正在連線…</p>
       <p id="session" class="session">目前模式：— · 使用者：—</p>
+      <p id="countdown" class="countdown" role="timer" hidden></p>
       <div class="modes" role="group" aria-label="借還模式">
         <button type="button" data-command="borrow" aria-pressed="false" disabled>借出模式</button>
         <button type="button" data-command="return" aria-pressed="false" disabled>歸還模式</button>
@@ -193,6 +208,36 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
       <p id="people-empty" class="empty">尚無使用者資料。</p><ul id="people" class="plain" hidden></ul>
     </section>
   </div>
+  <section class="panel admin" id="card-admin" aria-labelledby="admin-title" hidden>
+    <h2 id="admin-title">RFID 卡片管理</h2>
+    <p class="sub">刷卡讀取 UID 後新增，或從清單選卡編輯。讀取 UID 時會暫停一般借還掃描。</p>
+    <div class="admin-actions">
+      <button type="button" id="admin-capture">刷卡取得 UID</button>
+      <button type="button" id="admin-stop" class="quiet-button" hidden>取消讀取</button>
+    </div>
+    <p id="capture-feedback" class="sub" role="status"></p>
+    <form id="card-form">
+      <label>已登錄卡片<select id="admin-card"></select></label>
+      <label id="admin-uid-row" hidden>新卡 UID<output id="admin-uid"></output></label>
+      <label id="admin-kind-row" hidden>卡片用途<select id="admin-kind"><option value="item">物品卡</option><option value="user">使用者卡</option></select></label>
+      <label>名稱<input id="admin-name" required maxlength="48"></label>
+      <label id="admin-category-row">物品分類<input id="admin-category" maxlength="48"></label>
+      <label id="admin-quota-row" hidden>使用者借用額度<input id="admin-quota" type="number" min="1" max="20" step="1"></label>
+      <div class="admin-actions">
+        <button type="submit" id="admin-save" disabled>儲存修改</button>
+        <button type="button" id="admin-delete" class="danger-button" disabled>刪除卡片</button>
+      </div>
+    </form>
+    <p id="admin-feedback" class="sub" role="status"></p>
+    <form id="strip-form">
+      <h3>WS2812B 燈條</h3>
+      <p id="strip-state" class="sub"></p>
+      <label>燈珠顆數<input id="strip-count" type="number" min="1" max="1000" step="1" required></label>
+      <button type="submit" id="strip-save">儲存燈條顆數</button>
+    </form>
+    <p id="strip-feedback" class="sub" role="status"></p>
+    <button type="button" id="admin-close">關閉管理</button>
+  </section>
 </main>
 <footer class="wrap">ESP32 本機介面 · 使用時請保持連線至借還箱的 Wi-Fi。</footer>
 <script>
@@ -205,10 +250,10 @@ const labels = {
   UNAVAILABLE:'物品已被借走', QUOTA_REACHED:'借用額度已滿', SAVE_FAILED:'儲存失敗，操作未生效',
   STORAGE_ERROR:'儲存資料異常，已停止借還',
   REGISTERED:'登錄成功', MODE_CHANGED:'模式已切換，請刷使用者卡',
-  CANCELLED:'已結束操作，可重新刷使用者卡', CLOCK_SET:'時間已同步',
+  CANCELLED:'已結束操作，可重新刷使用者卡', TIMEOUT:'等待物品卡逾時，請重新刷使用者卡', CLOCK_SET:'時間已同步', DELETED:'已刪除卡片，請刷使用者卡',
 };
 const warnings = new Set(['LOCK_ERROR','UNKNOWN_CARD','UNKNOWN_ITEM','NO_USER','NOT_BORROWED',
-  'WRONG_OWNER','UNAVAILABLE','QUOTA_REACHED','SAVE_FAILED','STORAGE_ERROR']);
+  'WRONG_OWNER','UNAVAILABLE','QUOTA_REACHED','SAVE_FAILED','STORAGE_ERROR','TIMEOUT']);
 const paths = {borrow:'/mode', return:'/mode', clock:'/clock', cancel:'/cancel'};
 const $ = id => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll('[data-command]'));
@@ -220,11 +265,26 @@ const formatter = new Intl.DateTimeFormat('zh-TW', {
 });
 const time = epoch => formatter.format(new Date(epoch * 1000));
 let data = null, online = false, pending = false, reading = null, lastView = '';
+let sessionDeadline = 0;
+function updateCountdown() {
+  const timer = $('countdown');
+  timer.hidden = !online || sessionDeadline === 0;
+  if (timer.hidden) return;
+  const seconds = Math.max(0, Math.ceil((sessionDeadline - performance.now()) / 1000));
+  timer.dataset.urgent = String(seconds <= 3);
+  setText('countdown', seconds ? '請刷物品卡 · 剩 ' + seconds + ' 秒' : '刷物品卡時間已到');
+}
 function setText(id, value) {
   if ($(id).textContent !== value) $(id).textContent = value;
 }
 function controls() {
-  for (const button of buttons) button.disabled = !online || pending;
+  for (const button of buttons) button.disabled = !online || pending || data?.captureRemainingMs > 0;
+  const blocked = !online || pending;
+  $('admin-save').disabled = blocked || captureWaiting || !(newCardUid || $('admin-card').value);
+  $('admin-delete').disabled = blocked || captureWaiting || !($('admin-card').value && !newCardUid);
+  $('admin-capture').disabled = blocked || captureWaiting || data?.captureRemainingMs > 0 || !data?.readerOk;
+  $('admin-stop').disabled = blocked;
+  $('strip-save').disabled = blocked;
 }
 function feedback(message) {
   $('feedback').hidden = !message;
@@ -295,7 +355,12 @@ function renderInventory() {
 }
 function render(d) {
   data = d;
-  const message = d.status === 'IDENTIFIED' && d.unlockOutput ? '身分已確認，請開門並刷物品卡' :
+  setText('strip-state', '目前使用 ' + d.pixelCount + ' 顆' +
+    (d.savedPixelCount !== d.pixelCount ? ' · 已設定 ' + d.savedPixelCount + ' 顆，重啟後生效' : ''));
+  updateCapture(d);
+  sessionDeadline = d.sessionRemainingMs > 0 ? performance.now() + d.sessionRemainingMs : 0;
+  const message = d.captureRemainingMs > 0 ? '正在讀取登錄用卡片' :
+    d.status === 'IDENTIFIED' && d.unlockOutput ? '身分已確認，請開門並刷物品卡' :
     labels[d.status] || '請依借還流程刷卡';
   setText('msg', message);
   $('msg').dataset.tone = warnings.has(d.status) ? 'warning' : '';
@@ -316,6 +381,11 @@ async function request(path, options) {
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
+    if (path.startsWith('/api/admin/')) {
+      const message = await response.text();
+      if (!response.ok) throw Error(message || ('HTTP ' + response.status));
+      return message;
+    }
     if (!response.ok) throw Error('HTTP ' + response.status);
     return path === '/api/state' ? await response.json() : undefined;
   } finally {
@@ -326,9 +396,11 @@ async function refresh() {
   try {
     render(await request('/api/state'));
     connection(true);
+    updateCountdown();
     return true;
   } catch {
     connection(false);
+    updateCountdown();
     setText('msg', data ? '連線中斷，目前顯示上次庫存' : '讀不到裝置，請確認 Wi-Fi');
     $('msg').dataset.tone = 'warning';
     return false;
@@ -364,9 +436,168 @@ async function command(button) {
   }
 }
 $('search').addEventListener('input', renderInventory);
+let adminTaps = 0, lastAdminTap = 0;
+let newCardUid = '', captureWaiting = false;
+
+function fillCardList(selected = '') {
+  const select = $('admin-card');
+  select.replaceChildren(new Option('選擇已登錄的卡片', ''));
+  for (const [kind, cards] of [['物品', data.items], ['使用者', data.people]]) {
+    for (const card of cards) select.add(new Option(kind + ' · ' + card.name + ' · ' + card.uid, card.uid));
+  }
+  select.value = selected;
+}
+function showCardFields(reset = true) {
+  const uid = $('admin-card').value;
+  const item = data.items.find(card => card.uid === uid);
+  const person = data.people.find(card => card.uid === uid);
+  const adding = Boolean(newCardUid);
+  const showCategory = adding ? $('admin-kind').value === 'item' : Boolean(item);
+  const showQuota = adding ? !showCategory : Boolean(person);
+  if (reset) {
+    $('admin-name').value = (item || person)?.name || '';
+    $('admin-category').value = item?.category || '';
+    $('admin-quota').value = person?.quota ?? (adding ? 3 : '');
+  }
+  $('admin-uid-row').hidden = !adding;
+  $('admin-kind-row').hidden = !adding;
+  setText('admin-uid', newCardUid);
+  $('admin-category-row').hidden = !showCategory;
+  $('admin-category').disabled = !showCategory;
+  $('admin-category').required = showCategory;
+  $('admin-quota-row').hidden = !showQuota;
+  $('admin-quota').disabled = !showQuota;
+  $('admin-quota').required = showQuota;
+  setText('admin-save', adding ? '新增卡片' : '儲存修改');
+  controls();
+}
+function openCardAdmin() {
+  newCardUid = '';
+  fillCardList();
+  showCardFields();
+  $('strip-count').value = data.savedPixelCount ?? '';
+  for (const id of ['strip-feedback', 'capture-feedback', 'admin-feedback']) setText(id, '');
+  $('card-admin').hidden = false;
+  $('connection').setAttribute('aria-expanded', 'true');
+  $('admin-capture').focus();
+}
+function updateCapture(d) {
+  const remaining = Math.ceil((d.captureRemainingMs || 0) / 1000);
+  $('admin-stop').hidden = !remaining;
+  if ($('card-admin').hidden) return;
+  if (remaining) {
+    setText('capture-feedback', '請刷一張 RFID 卡 · 剩 ' + remaining + ' 秒');
+    return;
+  }
+  if (!captureWaiting) return;
+  captureWaiting = false;
+  const uid = d.capturedUid || '';
+  if (!uid) {
+    setText('capture-feedback', '讀取時間已到，可再按一次「刷卡取得 UID」。');
+    controls();
+    return;
+  }
+  const exists = d.items.some(card => card.uid === uid) || d.people.some(card => card.uid === uid);
+  newCardUid = exists ? '' : uid;
+  fillCardList(exists ? uid : '');
+  showCardFields();
+  setText('capture-feedback', exists ? '這張卡已登錄，已選取供編輯。' : '已取得 UID，請選擇用途並填寫資料。');
+}
+async function adminPost(path, fields, feedbackId, onSaved) {
+  if (pending || !online) return;
+  pending = true;
+  controls();
+  setText(feedbackId, '處理中…');
+  try {
+    if (reading) await reading;
+    if (!online) throw Error('裝置連線已中斷。');
+    const message = await request(path, {
+      method: 'POST', headers: {'X-Requested-With': 'RFID'}, body: new URLSearchParams(fields),
+    });
+    if (path === '/api/admin/capture' && fields.action === 'start') captureWaiting = true;
+    const refreshed = await refresh();
+    if (onSaved) onSaved(refreshed);
+    if (path !== '/api/admin/capture' || fields.action !== 'start' || !refreshed) {
+      setText(feedbackId, refreshed ? message : message + ' 請重新連線確認畫面。');
+    }
+  } catch (error) {
+    if (path === '/api/admin/capture' && fields.action === 'start') captureWaiting = false;
+    setText(feedbackId, error.message || '操作未完成，請確認連線。');
+  } finally {
+    pending = false;
+    controls();
+  }
+}
+$('connection').addEventListener('click', () => {
+  if (!online || !data || !$('card-admin').hidden) return;
+  const now = performance.now();
+  if (now - lastAdminTap > 1800) adminTaps = 0;
+  lastAdminTap = now;
+  if (++adminTaps === 5) {
+    adminTaps = 0;
+    openCardAdmin();
+  }
+});
+$('admin-close').addEventListener('click', async () => {
+  if (pending) return;
+  if (captureWaiting || data?.captureRemainingMs > 0) {
+    await adminPost('/api/admin/capture', {action:'cancel'}, 'capture-feedback');
+  }
+  captureWaiting = false;
+  $('card-admin').hidden = true;
+  $('connection').setAttribute('aria-expanded', 'false');
+  $('connection').focus();
+});
+$('admin-card').addEventListener('change', () => {
+  newCardUid = '';
+  showCardFields();
+  setText('admin-feedback', '');
+});
+$('admin-kind').addEventListener('change', () => showCardFields(false));
+$('admin-capture').addEventListener('click', () => {
+  if (pending || !online) return;
+  newCardUid = '';
+  $('admin-card').value = '';
+  showCardFields();
+  setText('admin-feedback', '');
+  adminPost('/api/admin/capture', {action:'start'}, 'capture-feedback');
+});
+$('admin-stop').addEventListener('click', () => {
+  captureWaiting = false;
+  adminPost('/api/admin/capture', {action:'cancel'}, 'capture-feedback');
+});
+$('strip-form').addEventListener('submit', event => {
+  event.preventDefault();
+  adminPost('/api/admin/strip', {count: $('strip-count').value}, 'strip-feedback');
+});
+$('card-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (captureWaiting) return;
+  const uid = newCardUid || $('admin-card').value;
+  if (!uid) return;
+  const fields = {
+    action: newCardUid ? 'add' : 'edit', uid, kind: $('admin-kind').value,
+    name: $('admin-name').value, category: $('admin-category').value, quota: $('admin-quota').value,
+  };
+  adminPost('/api/admin/card', fields, 'admin-feedback', refreshed => {
+    newCardUid = '';
+    fillCardList(refreshed ? uid : '');
+    showCardFields();
+  });
+});
+$('admin-delete').addEventListener('click', () => {
+  if (!online || pending || captureWaiting || newCardUid) return;
+  const select = $('admin-card');
+  if (!select.value || !window.confirm('確定刪除「' + select.selectedOptions[0].text + '」？歷史借還紀錄會保留。')) return;
+  adminPost('/api/admin/card', {action:'delete', uid:select.value}, 'admin-feedback', () => {
+    fillCardList();
+    showCardFields();
+  });
+});
 for (const button of buttons) button.addEventListener('click', () => command(button));
 poll();
 setInterval(poll, 1500);
+setInterval(updateCountdown, 200);
 </script>
 </body>
 </html>)HTML";
