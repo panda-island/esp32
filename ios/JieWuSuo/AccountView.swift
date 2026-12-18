@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AccountView: View {
     let store: LendingStore
@@ -10,6 +11,13 @@ struct AccountView: View {
                 Section("使用者卡") {
                     if store.isBound {
                         Label(store.profile?.name ?? "已綁定使用者卡", systemImage: "person.crop.circle.badge.checkmark")
+                        if let profile = store.profile {
+                            if let remaining = profile.remainingQuota, let quota = profile.quota {
+                                LabeledContent("剩餘借用額度", value: "\(remaining) / \(quota) 件")
+                            } else {
+                                LabeledContent("剩餘借用額度", value: "等待借還箱同步")
+                            }
+                        }
                         Button("取消綁定", role: .destructive) { confirmUnbind = true }
                             .disabled(store.isUnbinding)
                     } else if store.pairing != nil {
@@ -31,10 +39,13 @@ struct AccountView: View {
                             Label("已允許到期提醒", systemImage: "bell.badge")
                         } else {
                             Button("開啟到期通知", systemImage: "bell") {
-                                Task { await store.enableReminders() }
+                                Task {
+                                    if await store.enableReminders() == false,
+                                       let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                        await UIApplication.shared.open(url)
+                                    }
+                                }
                             }
-                            Text("若已拒絕通知，可以在 iPhone 的設定開啟權限。")
-                                .foregroundStyle(.secondary)
                         }
                         #if RFID_REMOTE_PUSH
                         Text("借還箱同步後，伺服器會在到期前約一天推送提醒。")
@@ -47,7 +58,7 @@ struct AccountView: View {
                     Section("我的物品") {
                         if let profile = store.profile {
                             if profile.items.isEmpty { Text("目前沒有借用中的物品").foregroundStyle(.secondary) }
-                            ForEach(profile.items) { LoanItemRow(item: $0) }
+                            ForEach(profile.items) { LoanItemRow(item: $0, showCountdown: true) }
                         } else {
                             ProgressView("讀取借用資料中")
                         }

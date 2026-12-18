@@ -4,7 +4,7 @@
 
 從 [iPhone sideload IPA](https://github.com/panda-island/esp32/actions/workflows/iphone.yml) 可取得 GitHub 建置的示範版。連線專用版由本機在未簽名的 IPA 內加入 `PrivateConnection.plist`，包含 `read_token`。請保留該 IPA 供自己使用。使用側載工具簽名並安裝，系統需要 iOS 27.0 以上。
 
-App 在前景每 15 秒更新一次，也可以下拉更新。實際借還仍在裝置旁刷卡。啟用雲端同步時，ESP32 連上路由器後也會保留本機熱點，方便切換借出／歸還和管理卡片。App 顯示裝置最後同步時間。伺服器儲存最近一次庫存與最多 20 筆借還紀錄，斷網期間 ESP32 仍可在本機操作，恢復連線後傳送當時的庫存和紀錄。
+App 在前景每 15 秒更新庫存與個人借用，也可以下拉更新。「庫存」頁面會同步借還箱的刷卡提示。使用正式 HTTPS API、完成綁定且借還箱已更新韌體並連線時，可在這裡切換借出或歸還模式，再到裝置旁依序刷使用者卡和物品卡。ESP32 斷網期間可在本機操作，恢復連線後會同步庫存與最近 20 筆紀錄。
 
 ## Python API
 
@@ -32,8 +32,8 @@ App 在前景每 15 秒更新一次，也可以下拉更新。實際借還仍在
 1. 複製 [CloudSecrets.example.h](CloudSecrets.example.h) 到 `arduino/RfidLending/CloudSecrets.h`。填入 HTTPS 的 snapshot 完整網址、裝置寫入金鑰，以及能驗證該伺服器憑證的根 CA PEM。使用 PlatformIO 時放在 `include/CloudSecrets.h`。這兩個位置都已列入 Git 忽略規則。
 2. 用 Arduino IDE 開啟 `arduino/RfidLending/RfidLending.ino` 並燒錄。手機連 `RFID-Lending` 設定熱點，在 [借還箱設定頁](http://192.168.4.1) 選擇可上網的 2.4 GHz Wi-Fi。ESP32 初次上傳成功時，序列埠會印出 `CLOUD_SYNC: 204`。
 3. 安裝借還箱專用 IPA，App 使用固定的 HTTPS 網址和裝置 ID，讀取金鑰放入 iPhone 鑰匙圈。
-4. 在 App 點「我的借用」→「綁定使用者卡」。畫面顯示可刷卡後，將已登錄的使用者卡靠近借還箱的 RC522。成功後顯示個人借用。從同一頁可取消綁定。
-5. 允許通知後，App 在取得借用資料時排定到期前一天的本機提醒。借出、歸還或應還日期變動後，開啟 App 同步即可重新排程。iOS 會在 App 關閉時送出已排程的提醒。
+4. 在 App 點「我的借用」→「綁定使用者卡」。畫面顯示可刷卡後，將已登錄的使用者卡靠近借還箱的 RC522。成功後可查看剩餘額度、各筆借用的應還時間與倒數，並可在同一頁取消綁定。
+5. App 首次開啟會詢問通知權限。TestFlight 版綁定後會註冊遠端推播。支援本機提醒的側載版取得借用資料時，會在 iPhone 排定提醒。
 
 ## 日後上傳 TestFlight
 

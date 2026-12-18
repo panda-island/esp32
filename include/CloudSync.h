@@ -1,6 +1,25 @@
 #pragma once
 
 #include <Arduino.h>
+#include "Config.h"
+
+namespace CloudSync {
+struct ModeCommand {
+  char id[33];
+  bool returning;
+  uint32_t expires;
+};
+
+struct OperationState {
+  char status[32];
+  bool returning;
+  bool sessionActive;
+  uint32_t sessionStartedAt;
+  char ack[33];
+  bool applied;
+  uint32_t revision;
+};
+}
 
 #if __has_include("CloudSecrets.h")
 #include "CloudSecrets.h"
@@ -28,7 +47,10 @@ struct Card {
 };
 static QueueHandle_t pairingState = nullptr;
 static QueueHandle_t pairingCard = nullptr;
+static QueueHandle_t operationState = nullptr;
+static QueueHandle_t operationCommand = nullptr;
 static String pairingURL;
+static String operationURL;
 
 static bool online() {
   return WiFi.status() == WL_CONNECTED && time(nullptr) >= 1704067200;
@@ -46,27 +68,22 @@ static int request(const String& url, const String* payload, String* response = 
   http.addHeader("Authorization", String("Bearer ") + RFID_CLOUD_WRITE_TOKEN);
   if (payload) http.addHeader("Content-Type", "application/json");
   const int code = payload ? http.PUT(*payload) : http.GET();
-  if (response && code == 200 && http.getSize() >= 0 && http.getSize() <= 256) *response = http.getString();
+  if (response && code == 200 && http.getSize() >= 0 && http.getSize() <= 384) *response = http.getString();
   http.end();
   return code;
 }
 
-static void pollPairing() {
+static bool validID(const char* id) {
+  return strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32;
+}
+
+static void updatePairing(JsonVariantConst data) {
   static String acknowledged;
   Pairing state{};
-  if (online()) {
-    String body;
-    const int code = request(pairingURL + "/active", nullptr, &body);
-    JsonDocument document;
-    if (code == 200 && !deserializeJson(document, body)) {
-      const char* id = document["id"] | "";
-      if (strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32) {
-        memcpy(state.id, id, sizeof(state.id));
-        state.expires = document["expires"] | uint32_t(0);
-      }
-    } else if (code != 204) {
-      return;
-    }
+  const char* id = data["id"] | "";
+  if (validID(id)) {
+    memcpy(state.id, id, sizeof(state.id));
+    state.expires = data["expires"] | uint32_t(0);
   }
   xQueueOverwrite(pairingState, &state);
   if (!state.id[0]) {
@@ -77,10 +94,58 @@ static void pollPairing() {
   }
 }
 
+static void pollOperation(const OperationState& state) {
+  if (!online()) {
+    updatePairing(JsonVariantConst());
+    return;
+  }
+  const uint32_t elapsed = millis() - state.sessionStartedAt;
+  const uint32_t remaining = state.sessionActive && elapsed < SESSION_MS ? (SESSION_MS + 999 - elapsed) / 1000 : 0;
+  JsonDocument document;
+  document["mode"] = state.returning ? "return" : "borrow";
+  document["status"] = state.status;
+  document["remaining"] = remaining;
+  if (remaining) document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
+  if (state.ack[0]) {
+    document["ack"] = state.ack;
+    document["result"] = state.applied ? "applied" : "busy";
+  }
+  String payload, response;
+  serializeJson(document, payload);
+  const int code = request(operationURL, &payload, &response);
+  document.clear();
+  if (code == 200 && !deserializeJson(document, response)) {
+    updatePairing(document["pairing"]);
+    const char* id = document["command"]["id"] | "";
+    const char* mode = document["command"]["mode"] | "";
+    if (validID(id) && (strcmp(mode, "return") == 0 || strcmp(mode, "borrow") == 0)) {
+      ModeCommand command{};
+      memcpy(command.id, id, sizeof(command.id));
+      command.returning = strcmp(mode, "return") == 0;
+      command.expires = document["command"]["expires"] | uint32_t(0);
+      xQueueOverwrite(operationCommand, &command);
+    }
+  } else if (code == 404) {
+    const int legacy = request(pairingURL + "/active", nullptr, &response);
+    if (legacy == 204 || (legacy == 200 && !deserializeJson(document, response))) {
+      updatePairing(document.as<JsonVariantConst>());
+    }
+  }
+}
+
+static void reportOperation(const OperationState& state) {
+  if (operationState) xQueueOverwrite(operationState, &state);
+}
+
+static bool takeModeCommand(ModeCommand& command) {
+  return operationCommand && xQueueReceive(operationCommand, &command, 0) == pdTRUE;
+}
+
 static void worker(void*) {
   String* snapshot = nullptr;
   Card card{};
   uint32_t lastPoll = millis() - 5000;
+  uint32_t lastReportedRevision = 0;
   uint32_t lastUpload = millis() - 15000;
   for (;;) {
     if (!card.id[0]) xQueueReceive(pairingCard, &card, 0);
@@ -100,8 +165,12 @@ static void worker(void*) {
         vTaskDelay(pdMS_TO_TICKS(1500));
       }
     }
-    if (millis() - lastPoll >= 5000) {
-      pollPairing();
+    OperationState state{};
+    const uint32_t pollElapsed = millis() - lastPoll;
+    if (xQueuePeek(operationState, &state, 0) == pdTRUE &&
+        (pollElapsed >= 5000 || (state.revision != lastReportedRevision && pollElapsed >= 750))) {
+      pollOperation(state);
+      lastReportedRevision = state.revision;
       lastPoll = millis();
     }
     String* newer = nullptr;
@@ -129,18 +198,26 @@ static bool begin() {
     Serial.println("CLOUD_SYNC: invalid settings");
     return false;
   }
-  pairingURL = snapshotURL.substring(0, snapshotURL.length() - strlen("/snapshot")) + "/pairing";
+  const String deviceURL = snapshotURL.substring(0, snapshotURL.length() - strlen("/snapshot"));
+  pairingURL = deviceURL + "/pairing";
+  operationURL = deviceURL + "/operation/reader";
   pending = xQueueCreate(1, sizeof(String*));
   pairingState = xQueueCreate(1, sizeof(Pairing));
   pairingCard = xQueueCreate(1, sizeof(Card));
-  if (!pending || !pairingState || !pairingCard ||
+  operationState = xQueueCreate(1, sizeof(OperationState));
+  operationCommand = xQueueCreate(1, sizeof(ModeCommand));
+  if (!pending || !pairingState || !pairingCard || !operationState || !operationCommand ||
       xTaskCreate(worker, "rfid-cloud", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
     if (pending) vQueueDelete(pending);
     if (pairingState) vQueueDelete(pairingState);
     if (pairingCard) vQueueDelete(pairingCard);
+    if (operationState) vQueueDelete(operationState);
+    if (operationCommand) vQueueDelete(operationCommand);
     pending = nullptr;
     pairingState = nullptr;
     pairingCard = nullptr;
+    operationState = nullptr;
+    operationCommand = nullptr;
     return false;
   }
   return true;
@@ -183,5 +260,7 @@ inline bool begin() { return false; }
 inline bool enqueue(String&&) { return false; }
 inline bool pairingActive() { return false; }
 inline bool submitCard(const String&, const char*) { return false; }
+inline void reportOperation(const OperationState&) {}
+inline bool takeModeCommand(ModeCommand&) { return false; }
 }
 #endif

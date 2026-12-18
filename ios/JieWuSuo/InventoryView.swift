@@ -2,6 +2,7 @@ import SwiftUI
 
 struct InventoryView: View {
     let store: LendingStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
     @State private var filter: Filter = .all
 
@@ -27,6 +28,7 @@ struct InventoryView: View {
         NavigationStack {
             List {
                 SyncStatusView(store: store)
+                OperationSection(store: store)
                 if let snapshot = store.displaySnapshot {
                     Section("庫存總覽") {
                         ForEach(Filter.allCases.filter { $0 != .all }) { status in
@@ -53,7 +55,15 @@ struct InventoryView: View {
             }
             .searchable(text: $searchText, prompt: "搜尋名稱或類別")
             .navigationTitle("借物所")
-            .refreshable { await store.refresh() }
+            .refreshable {
+                async let operation: Void = store.refreshOperation()
+                await store.refresh()
+                await operation
+            }
+            .task(id: scenePhase == .active && store.hasAccess) {
+                guard scenePhase == .active, store.hasAccess else { return }
+                await store.monitorOperation()
+            }
         }
     }
 }
