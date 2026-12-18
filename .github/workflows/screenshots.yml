@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ['iPhone 17', 'iPhone 17 Pro Max']
+        model: ['iPhone 17', 'iPhone 18 Pro Max']
     steps:
       - uses: actions/checkout@v4
       - name: Capture the app on iOS Simulator
