@@ -1,13 +1,14 @@
 import { sendDueNotifications } from "./push.mjs";
 import privacyPolicy from "./privacy.html";
 import supportPage from "./support.html";
+import { handleOperation } from "./operation.mjs";
 
 const publicPages = new Map([["/privacy", privacyPolicy], ["/support", supportPage]]);
 
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
-const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|push)$/;
+const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|push|operation|operation\/reader)$/;
 const encoder = new TextEncoder();
 
 function respond(status, body) {
@@ -85,14 +86,14 @@ async function readSnapshot(request) {
 async function publicSnapshot(payload, token) {
     if (payload?.version !== 1) throw new Error("Invalid version");
     const people = new Map();
-    for (const { uid, name } of limitedList(payload.people, 20)) {
+    for (const { uid, name, quota } of limitedList(payload.people, 20)) {
         if (typeof uid !== "string" || !uidPattern.test(uid) || people.has(uid)) throw new Error("Invalid UID");
-        people.set(uid, shortText(name));
+        people.set(uid, { name: shortText(name), quota: Number.isInteger(quota) && quota >= 1 && quota <= 20 ? quota : null });
     }
     const used = new Set(people.keys());
     const hashKey = await makeIDKey(token);
-    const subjects = new Map(await Promise.all(Array.from(people, async ([uid, name]) => [uid, {
-        id: await cardID(hashKey, uid), name
+    const subjects = new Map(await Promise.all(Array.from(people, async ([uid, person]) => [uid, {
+        id: await cardID(hashKey, uid), ...person
     }])));
     const items = await Promise.all(limitedList(payload.items, 50).map(async item => {
         const { uid, name, category, borrower, due } = item;
@@ -100,7 +101,7 @@ async function publicSnapshot(payload, token) {
             (borrower !== "" && !people.has(borrower))) throw new Error("Invalid item");
         used.add(uid);
         return { id: await cardID(hashKey, uid), name: shortText(name), category: shortText(category),
-            borrower: people.get(borrower) ?? null, borrowerID: subjects.get(borrower)?.id ?? null,
+            borrower: people.get(borrower)?.name ?? null, borrowerID: subjects.get(borrower)?.id ?? null,
             due: timestamp(due) };
     }));
     const events = limitedList(payload.events, 20).toReversed().map(({ action, user, item, at }, id) => {
@@ -231,7 +232,8 @@ async function handlePairing(request, env, device, action) {
                 if (!snapshot.people) return respond(404, { error: "no_snapshot" });
                 const person = snapshot.people.find(entry => entry.id === binding.subject);
                 if (!person) return respond(401, { error: "card_removed" });
-                return respond(200, { name: person.name, items: snapshot.items.filter(item => item.borrowerID === person.id) });
+                return respond(200, { name: person.name, quota: person.quota ?? null,
+                    items: snapshot.items.filter(item => item.borrowerID === person.id) });
             }
         }
     } catch {
@@ -263,6 +265,10 @@ export default {
         if (!DB || typeof RFID_READ_TOKEN !== "string" || typeof RFID_WRITE_TOKEN !== "string" ||
             !keyPattern.test(RFID_READ_TOKEN) || !keyPattern.test(RFID_WRITE_TOKEN) ||
             RFID_READ_TOKEN === RFID_WRITE_TOKEN) return respond(503, { error: "configuration_unavailable" });
+        if (action === "operation" || action === "operation/reader") {
+            return handleOperation(request, env, device, action === "operation/reader",
+                { respond, isAuthorized, hash, readSnapshot });
+        }
         if (action !== "snapshot") return handlePairing(request, env, device, action);
         if (!["GET", "PUT"].includes(request.method)) return respond(405, { error: "method_not_allowed" });
         const reading = request.method === "GET";

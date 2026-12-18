@@ -262,6 +262,34 @@ uint32_t sessionRemainingMs() {
 void expireSession() {
   if (!activeUid.isEmpty() && sessionRemainingMs() == 0) cancel("TIMEOUT");
 }
+void updateCloudOperation() {
+  if (!cloudEnabled) return;
+  static CloudSync::OperationState state{};
+  CloudSync::ModeCommand command{};
+  bool changed = false;
+  if (CloudSync::takeModeCommand(command) && epochNow() > 0 && epochNow() < command.expires &&
+      strcmp(command.id, state.ack) != 0) {
+    state.applied = readerOk && storageOk && activeUid.isEmpty() && !relayOn.load() &&
+                    !captureArmed && !CloudSync::pairingActive();
+    if (state.applied && returning != command.returning) {
+      returning = command.returning;
+      cancel("MODE_CHANGED");
+    }
+    memcpy(state.ack, command.id, sizeof(state.ack));
+    changed = true;
+  }
+  const bool active = !activeUid.isEmpty();
+  const char* current = !storageOk ? "STORAGE_ERROR" : !readerOk ? "READER_UNAVAILABLE" : status.c_str();
+  if (changed || strcmp(state.status, current) != 0 || state.returning != returning ||
+      state.sessionActive != active || (active && state.sessionStartedAt != userScanAt)) {
+    strlcpy(state.status, current, sizeof(state.status));
+    state.returning = returning;
+    state.sessionActive = active;
+    state.sessionStartedAt = userScanAt;
+    ++state.revision;
+    CloudSync::reportOperation(state);
+  }
+}
 void scan(const String& uid){
  if (captureArmed) {
   const bool stillWaiting = captureRemainingMs() > 0;
@@ -850,6 +878,7 @@ void loop(){
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
   if(captureArmed||CloudSync::pairingActive()||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
  }
+ updateCloudOperation();
 #if ENABLE_OLED
  static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();
   int available=0;for(const auto& i:model.items)if(i.borrower.empty())available++;

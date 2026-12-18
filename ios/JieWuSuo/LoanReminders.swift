@@ -24,6 +24,12 @@ final class LoanReminders: NSObject, UNUserNotificationCenterDelegate {
         try await center.requestAuthorization(options: [.alert, .sound])
     }
 
+    func requestOnFirstLaunch() async throws {
+        if await center.notificationSettings().authorizationStatus == .notDetermined {
+            _ = try await requestPermission()
+        }
+    }
+
     func isAllowed() async -> Bool {
         let status = await center.notificationSettings().authorizationStatus
         return status == .authorized || status == .provisional || status == .ephemeral

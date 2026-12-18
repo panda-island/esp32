@@ -42,6 +42,27 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    func operation(_ connection: ServerConnection, token: String) async throws -> BoxOperation? {
+        let (data, status) = try await send(connection.endpoint("operation"), token: token)
+        switch status {
+        case 200: return try decode(BoxOperation.self, from: data)
+        case 404: return nil
+        case 401: throw ConnectionError.rejected
+        default: throw ConnectionError.badResponse
+        }
+    }
+
+    func selectMode(_ connection: ServerConnection, proof: String, id: String, mode: BorrowMode) async throws {
+        let body = try JSONEncoder().encode(["id": id, "mode": mode.rawValue])
+        let (_, status) = try await send(connection.endpoint("operation"), token: proof, method: "PUT", body: body)
+        switch status {
+        case 202: return
+        case 401: throw ConnectionError.cardRemoved
+        case 409: throw ConnectionError.operationBusy
+        default: throw ConnectionError.badResponse
+        }
+    }
+
     #if RFID_REMOTE_PUSH
     func registerPush(_ connection: ServerConnection, proof: String, deviceToken: String) async throws {
         let body = try JSONEncoder().encode(["token": deviceToken])

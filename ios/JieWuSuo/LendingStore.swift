@@ -5,26 +5,47 @@ import Observation
 @Observable
 final class LendingStore {
     let connection = ConnectionDefaults.server
-    var snapshot: Snapshot?
+    private(set) var snapshot: Snapshot?
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
-    var profile: LoanProfile?
-    var isBound = false
+    private(set) var profile: LoanProfile?
+    private(set) var isBound = false
     private(set) var pairing: CardPairing?
     private(set) var pairingReady = false
     private(set) var isUnbinding = false
     private(set) var accountError: String?
-    var remindersAllowed = false
-    var hasAccess = false
+    private(set) var remindersAllowed = false
+    private(set) var hasAccess = false
+    private(set) var boxOperation: BoxOperation?
+    private(set) var operationLoaded = false
+    private(set) var operationUnavailable = false
+    private(set) var operationError: String?
+    private(set) var requestedMode: BorrowMode?
 
     private let client = SnapshotClient()
     private let reminders = LoanReminders()
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
+    @ObservationIgnored private var requestingPermission = false
+    @ObservationIgnored private var isReadingOperation = false
+    @ObservationIgnored private var modeRequestID: String?
+    @ObservationIgnored private var modeRequestDeadline: ContinuousClock.Instant?
     #if RFID_REMOTE_PUSH
     private var uploadedPushToken: String?
     #endif
 
     var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
+
+    #if APP_STORE_SCREENSHOTS && targetEnvironment(simulator)
+    func loadScreenshotData(snapshot: Snapshot, profile: LoanProfile, operation: BoxOperation) {
+        self.snapshot = snapshot
+        self.profile = profile
+        boxOperation = operation
+        operationLoaded = true
+        hasAccess = true
+        isBound = true
+        remindersAllowed = true
+    }
+    #endif
 
     func activate() async {
         if let token = ConnectionDefaults.bundledReadToken() {
@@ -37,7 +58,12 @@ final class LendingStore {
         UserDefaults.standard.removeObject(forKey: "server-connection")
         hasAccess = (try? ReadToken.load()) != nil
         isBound = (try? ReadToken.load(binding: true)) != nil
-        remindersAllowed = await reminders.isAllowed()
+        if !requestingPermission {
+            requestingPermission = true
+            try? await reminders.requestOnFirstLaunch()
+            requestingPermission = false
+            remindersAllowed = await reminders.isAllowed()
+        }
         registerForPushIfAllowed()
     }
 
@@ -84,9 +110,9 @@ final class LendingStore {
                 if let name = status?.name {
                     try ReadToken.save(attempt.proof, binding: true)
                     isBound = true
-                    profile = LoanProfile(name: name, items: [])
+                    profile = LoanProfile(name: name, items: [], quota: nil)
                     pairing = nil
-                    remindersAllowed = (try? await reminders.requestPermission()) ?? false
+                    remindersAllowed = await reminders.isAllowed()
                     registerForPushIfAllowed()
                     await refreshProfile()
                     return
@@ -132,10 +158,69 @@ final class LendingStore {
         }
     }
 
-    func enableReminders() async {
+    func enableReminders() async -> Bool {
         remindersAllowed = (try? await reminders.requestPermission()) ?? false
         registerForPushIfAllowed()
         await refreshProfile()
+        return remindersAllowed
+    }
+
+    func monitorOperation() async {
+        while !Task.isCancelled {
+            await refreshOperation()
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
+    }
+
+    func refreshOperation() async {
+        guard let connection, hasAccess, !isReadingOperation, !Task.isCancelled else { return }
+        isReadingOperation = true
+        defer { isReadingOperation = false }
+        do {
+            let state = try await client.operation(connection, token: ReadToken.load())
+            try Task.checkCancellation()
+            boxOperation = state
+            operationLoaded = true
+            operationUnavailable = false
+            if let id = modeRequestID, state?.commandID == id, let result = state?.result {
+                switch result {
+                case .pending: break
+                case .applied: finishModeRequest(message: nil)
+                case .busy: finishModeRequest(message: "借還箱正在刷卡或忙碌，請稍後再試。")
+                case .expired: finishModeRequest(message: "借還箱未在時限內確認，請稍後再試。")
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            boxOperation = nil
+            operationUnavailable = true
+        }
+        if let deadline = modeRequestDeadline, ContinuousClock.now >= deadline {
+            finishModeRequest(message: "借還箱未在時限內確認，請稍後再試。")
+        }
+    }
+
+    func selectMode(_ mode: BorrowMode) async {
+        guard let connection, isBound, boxOperation?.canChooseMode == true, requestedMode == nil else { return }
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        requestedMode = mode
+        modeRequestID = id
+        modeRequestDeadline = ContinuousClock.now + .seconds(30)
+        operationError = nil
+        do {
+            try await client.selectMode(connection, proof: ReadToken.load(binding: true), id: id, mode: mode)
+            await refreshOperation()
+        } catch {
+            guard modeRequestID == id else { return }
+            finishModeRequest(message: (error as? ConnectionError)?.errorDescription ?? "未能確認送出，請查看借還箱狀態。")
+        }
+    }
+
+    private func finishModeRequest(message: String?) {
+        operationError = message
+        requestedMode = nil
+        modeRequestID = nil
+        modeRequestDeadline = nil
     }
 
     private func registerForPushIfAllowed() {
@@ -147,6 +232,7 @@ final class LendingStore {
     private func clearBinding() throws {
         try ReadToken.remove(binding: true)
         isBound = false
+        finishModeRequest(message: nil)
         #if RFID_REMOTE_PUSH
         uploadedPushToken = nil
         #endif

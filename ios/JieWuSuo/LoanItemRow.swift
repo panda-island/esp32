@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LoanItemRow: View {
     let item: LoanItem
+    var showCountdown = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -12,8 +13,19 @@ struct LoanItemRow: View {
                       systemImage: item.isOverdue ? "exclamationmark.circle" : "person.crop.circle")
                     .foregroundStyle(item.isOverdue ? Color.red : Color.secondary)
                 if let due = item.due {
-                    Text("應還日 \(due.formatted(date: .abbreviated, time: .omitted))")
+                    Text("應還時間 \(due.formatted(date: .abbreviated, time: .shortened))")
                         .foregroundStyle(.secondary)
+                    if showCountdown {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let remaining = max(0, Int(ceil(due.timeIntervalSince(context.date))))
+                            Label(countdown(remaining), systemImage: remaining > 0 ? "clock" : "exclamationmark.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(remaining > 0 ? Color.accentColor : Color.red)
+                        }
+                    }
+                } else if showCountdown {
+                    Text("尚無應還時間").foregroundStyle(.secondary)
                 }
             } else {
                 Label("可借用", systemImage: "checkmark.circle").foregroundStyle(.tint)
@@ -21,5 +33,14 @@ struct LoanItemRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+
+    private func countdown(_ seconds: Int) -> String {
+        switch seconds {
+        case 0: "已逾期"
+        case 86_400...: "剩餘 \(seconds / 86_400) 天 \((seconds / 3_600) % 24) 小時"
+        case 3_600...: "剩餘 \(seconds / 3_600) 小時 \((seconds / 60) % 60) 分鐘"
+        default: "剩餘 \(seconds / 60) 分 \(seconds % 60) 秒"
+        }
     }
 }
