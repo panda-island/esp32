@@ -2,8 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     let store: LendingStore
-    @State private var address = ""
-    @State private var deviceID = ""
+    @State private var address = ConnectionDefaults.address
+    @State private var deviceID = ConnectionDefaults.deviceID
     @State private var token = ""
     @State private var settingsError: String?
 
@@ -69,8 +69,8 @@ struct SettingsView: View {
     private func disconnect() {
         do {
             try store.disconnect()
-            address = ""
-            deviceID = ""
+            address = ConnectionDefaults.address
+            deviceID = ConnectionDefaults.deviceID
             token = ""
             settingsError = nil
         } catch {

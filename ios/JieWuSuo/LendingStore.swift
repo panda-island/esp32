@@ -11,6 +11,7 @@ final class LendingStore {
 
     private let client = SnapshotClient()
     private let defaultsKey = "server-connection"
+    private let automaticConnectionKey = "did-choose-connection"
     private var refreshID = UUID()
 
     init() {
@@ -20,6 +21,16 @@ final class LendingStore {
     }
 
     var displaySnapshot: Snapshot? { connection == nil ? .demo : snapshot }
+
+    func connectToPersonalDefaultIfNeeded() {
+        guard connection == nil, !UserDefaults.standard.bool(forKey: automaticConnectionKey),
+              let key = ConnectionDefaults.bundledReadToken() else { return }
+        do {
+            try configure(address: ConnectionDefaults.address, deviceID: ConnectionDefaults.deviceID, token: key)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
 
     func configure(address: String, deviceID: String, token: String) throws {
         let next = try ServerConnection(address: address, deviceID: deviceID)
@@ -31,6 +42,7 @@ final class LendingStore {
         let data = try JSONEncoder().encode(next)
         try ReadToken.save(key)
         UserDefaults.standard.set(data, forKey: defaultsKey)
+        UserDefaults.standard.set(true, forKey: automaticConnectionKey)
         if next != connection {
             snapshot = nil
         }
@@ -42,6 +54,7 @@ final class LendingStore {
 
     func disconnect() throws {
         try ReadToken.remove()
+        UserDefaults.standard.set(true, forKey: automaticConnectionKey)
         UserDefaults.standard.removeObject(forKey: defaultsKey)
         refreshID = UUID()
         isRefreshing = false

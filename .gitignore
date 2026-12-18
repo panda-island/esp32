@@ -7,3 +7,4 @@ xcuserdata/
 *.xcuserstate
 .wrangler/
 .dev.vars*
+PrivateConnection.plist

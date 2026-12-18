@@ -30,6 +30,7 @@ jobs:
           test "$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")" = 27.0
           test "$(lipo -archs "$APP/JieWuSuo")" = arm64
           test -f "$APP/Assets.car"
+          test ! -e "$APP/PrivateConnection.plist"
           ditto "$APP" "$RUNNER_TEMP/package/Payload/JieWuSuo.app"
           OUT="$PWD/dist/JieWuSuo-unsigned.ipa"
           cd "$RUNNER_TEMP/package"
