@@ -29,7 +29,7 @@ struct JieWuSuoApp: App {
                     AccountView(store: store)
                 }
             }
-            .tint(.blue)
+            .tint(LendingPalette.accent)
             .task(id: scenePhase) {
                 if scenePhase == .active { await store.activate() }
             }
