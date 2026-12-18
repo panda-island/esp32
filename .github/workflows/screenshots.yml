@@ -1,5 +1,8 @@
 name: Capture App Store screenshots
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/app-store-screenshots]
 permissions:
   contents: read
 jobs:
