@@ -5,3 +5,5 @@ CloudSecrets.h
 rfid.sqlite3*
 xcuserdata/
 *.xcuserstate
+.wrangler/
+.dev.vars*

@@ -23,6 +23,12 @@ App 在前景每 15 秒更新一次，也可以下拉更新。實際借還仍在
 
 在部署環境設定兩組獨立的金鑰，可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 分別產生。啟動命令為 `python server/rfid_api.py`。讓專用 HTTPS 網域轉發到該程序，確認 `GET /health` 回傳 `{"ok":true}`。讀寫使用 `/api/v1/devices/{id}/snapshot`。反代需保留 `Authorization` 並允許 GET、PUT。
 
+## 免費 HTTPS API
+
+這個專題也可用 [Cloudflare Workers 與 D1](https://developers.cloudflare.com/d1/platform/pricing/) 代管同一套 API。目前部署在 [借還箱 API](https://rfid-lending-api.mingray-chen0221.workers.dev/health)，使用獨立的 D1 資料庫。App 設定的網址填 `https://rfid-lending-api.mingray-chen0221.workers.dev`，裝置 ID 填 `borrow-box-01`，讀取金鑰從本機設定檔取得。讀取與寫入金鑰存於 Worker Secrets。
+
+若要在另一個 Cloudflare 帳戶自行部署，先用 `wrangler d1 create rfid-lending` 建立資料庫，將 `server/cloudflare/wrangler.toml` 內的 `database_id` 換成新資料庫 ID。進入 `server/cloudflare` 後執行 `wrangler d1 migrations apply rfid-lending --remote` 和 `wrangler deploy`，再以 `wrangler secret put RFID_READ_TOKEN` 與 `wrangler secret put RFID_WRITE_TOKEN` 設定各自的金鑰。以新網址更新 App 和 ESP32 設定。
+
 ## 連接 ESP32 與 App
 
 1. 複製 [CloudSecrets.example.h](CloudSecrets.example.h) 到 `arduino/RfidLending/CloudSecrets.h`。填入 HTTPS 的 snapshot 完整網址、裝置寫入金鑰，以及能驗證該伺服器憑證的根 CA PEM。使用 PlatformIO 時放在 `include/CloudSecrets.h`。這兩個位置都已列入 Git 忽略規則。

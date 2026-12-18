@@ -1,0 +1,14 @@
+name = "rfid-lending-api"
+main = "worker.mjs"
+compatibility_date = "2026-12-18"
+workers_dev = true
+preview_urls = false
+
+[vars]
+RFID_DEVICE_ID = "borrow-box-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rfid-lending"
+database_id = "5c03fe0d-0623-4dcf-958c-96ab8d0bc382"
+migrations_dir = "migrations"
