@@ -10,6 +10,7 @@ const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
 const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|push|operation|operation\/reader)$/;
 const encoder = new TextEncoder();
+const registrationErrors = new Set(["item_card", "already_registered", "capacity", "save_failed"]);
 
 function respond(status, body) {
     const headers = { "Cache-Control": "no-store" };
@@ -125,7 +126,8 @@ async function handlePairing(request, env, device, action) {
     try {
         if (action === "pairing/active" && method === "GET") {
             const row = await prepare(
-                "SELECT id, expires FROM pairing WHERE device = ? AND expires > ? AND subject IS NULL", device, now
+                `SELECT id, expires FROM pairing WHERE device=? AND expires>? AND subject IS NULL
+                 AND registration_name IS NULL`, device, now
             ).first();
             return row ? respond(200, row) : respond(204);
         }
@@ -138,10 +140,17 @@ async function handlePairing(request, env, device, action) {
             return respond(204);
         }
         if (action === "pairing/card" && method === "PUT") {
-            let data;
+            const data = await readSnapshot(request).catch(() => null);
+            if (!/^[a-f0-9]{32}$/.test(data?.id)) return respond(400, { error: "invalid_card" });
+            if (registrationErrors.has(data.error)) {
+                const result = await prepare(
+                    `UPDATE pairing SET registration_error=? WHERE device=? AND id=? AND expires>?
+                     AND registration_name IS NOT NULL AND subject IS NULL RETURNING id`, data.error, device, data.id, now
+                ).first();
+                return result ? respond(204) : respond(409, { error: "pairing_expired" });
+            }
             try {
-                data = await readSnapshot(request);
-                if (!/^[a-f0-9]{32}$/.test(data?.id) || typeof data.uid !== "string" || !uidPattern.test(data.uid)) {
+                if (typeof data.uid !== "string" || !uidPattern.test(data.uid)) {
                     return respond(400, { error: "invalid_card" });
                 }
                 shortText(data.name);
@@ -150,8 +159,9 @@ async function handlePairing(request, env, device, action) {
             }
             const subject = await cardID(await makeIDKey(RFID_WRITE_TOKEN), data.uid);
             const row = await prepare(
-                "UPDATE pairing SET subject = ?, name = ?, expires = ? WHERE device = ? AND id = ? AND expires > ? AND subject IS NULL RETURNING id",
-                subject, data.name, now + 90, device, data.id, now
+                `UPDATE pairing SET subject=?, name=?, expires=? WHERE device=? AND id=? AND expires>? AND subject IS NULL
+                 AND registration_error IS NULL AND (registration_name IS NULL OR ?=1) RETURNING id`,
+                subject, data.name, now + 90, device, data.id, now, data.registration === true ? 1 : 0
             ).first();
             return row ? respond(204) : respond(409, { error: "pairing_expired" });
         }
@@ -161,24 +171,45 @@ async function handlePairing(request, env, device, action) {
             if (!/^[a-f0-9]{64}$/.test(proof) || !/^[a-f0-9]{32}$/.test(id)) return respond(400, { error: "invalid_pairing" });
             const digest = await hash(proof);
             if (method === "POST") {
+                let registrationName = null;
+                if (request.body) {
+                    try { registrationName = shortText((await readSnapshot(request))?.name?.trim()); }
+                    catch { return respond(400, { error: "invalid_registration_name" }); }
+                    const available = await prepare(
+                        "SELECT can_register, updated_at, status FROM box_operation WHERE device=?", device
+                    ).first();
+                    if (!available?.can_register) return respond(412, { error: "registration_firmware_required" });
+                    if (available.updated_at <= now - 20 || ["READER_UNAVAILABLE", "STORAGE_ERROR"].includes(available.status)) {
+                        return respond(503, { error: "registration_reader_unavailable" });
+                    }
+                }
                 const row = await prepare(
-                    `INSERT INTO pairing(device, id, proof, expires) VALUES (?, ?, ?, ?)
+                    `INSERT INTO pairing(device, id, proof, expires, registration_name) VALUES (?, ?, ?, ?, ?)
                      ON CONFLICT(device) DO UPDATE SET id = excluded.id, proof = excluded.proof, expires = excluded.expires,
-                     subject = NULL, name = NULL, armed = 0 WHERE pairing.expires <= ? RETURNING expires`,
-                    device, id, digest, now + 45, now
+                     subject=NULL, name=NULL, armed=0, registration_name=excluded.registration_name, registration_error=NULL
+                     WHERE pairing.expires<=? RETURNING expires`, device, id, digest, now + 45, registrationName, now
                 ).first();
                 return row ? respond(201, row) : respond(409, { error: "pairing_busy" });
             }
             if (method === "GET") {
                 const pending = await prepare(
-                    "SELECT subject, armed FROM pairing WHERE device = ? AND id = ? AND proof = ? AND expires > ?",
+                    `SELECT subject, armed, registration_error, registration_name FROM pairing
+                     WHERE device=? AND id=? AND proof=? AND expires>?`,
                     device, id, digest, now
                 ).first();
                 if (!pending) {
                     const user = await prepare("SELECT name FROM bindings WHERE device = ? AND proof = ?", device, digest).first();
                     return user ? respond(200, user) : respond(410, { error: "pairing_expired" });
                 }
+                if (pending.registration_error) return respond(422, { error: pending.registration_error });
                 if (!pending.subject) return respond(202, { ready: Boolean(pending.armed) });
+                if (pending.registration_name) {
+                    const synced = await prepare(
+                        `SELECT 1 FROM snapshots s, json_each(s.payload, '$.people') p
+                         WHERE s.device=? AND json_extract(p.value, '$.id')=?`, device, pending.subject
+                    ).first();
+                    if (!synced) return respond(202, { syncing: true });
+                }
                 const result = await DB.batch([
                     prepare(`INSERT INTO bindings(device, proof, subject, name)
                              SELECT device, proof, subject, name FROM pairing

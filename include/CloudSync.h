@@ -4,6 +4,12 @@
 #include "Config.h"
 
 namespace CloudSync {
+struct Pairing {
+  char id[33];
+  uint32_t expires;
+  char registrationName[49];
+};
+
 struct ModeCommand {
   char id[33];
   bool returning;
@@ -36,17 +42,16 @@ struct OperationState {
 
 namespace CloudSync {
 static QueueHandle_t pending = nullptr;
-struct Pairing {
-  char id[33];
-  uint32_t expires;
-};
 struct Card {
   char id[33];
   char uid[21];
   char name[49];
+  const char* error;
+  bool registration;
 };
 static QueueHandle_t pairingState = nullptr;
 static QueueHandle_t pairingCard = nullptr;
+static char submittedPairing[33]{};
 static QueueHandle_t operationState = nullptr;
 static QueueHandle_t operationCommand = nullptr;
 static String pairingURL;
@@ -84,6 +89,9 @@ static void updatePairing(JsonVariantConst data) {
   if (validID(id)) {
     memcpy(state.id, id, sizeof(state.id));
     state.expires = data["expires"] | uint32_t(0);
+    const char* registrationName = data["registrationName"] | "";
+    if (strlen(registrationName) >= sizeof(state.registrationName)) return;
+    strlcpy(state.registrationName, registrationName, sizeof(state.registrationName));
   }
   xQueueOverwrite(pairingState, &state);
   if (!state.id[0]) {
@@ -105,6 +113,7 @@ static void pollOperation(const OperationState& state) {
   document["mode"] = state.returning ? "return" : "borrow";
   document["status"] = state.status;
   document["remaining"] = remaining;
+  document["canRegister"] = true;
   if (remaining) document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
   if (state.ack[0]) {
     document["ack"] = state.ack;
@@ -152,8 +161,13 @@ static void worker(void*) {
     if (card.id[0] && online()) {
       JsonDocument document;
       document["id"] = card.id;
-      document["uid"] = card.uid;
-      document["name"] = card.name;
+      if (card.error) {
+        document["error"] = card.error;
+      } else {
+        document["uid"] = card.uid;
+        document["name"] = card.name;
+        if (card.registration) document["registration"] = true;
+      }
       String body;
       serializeJson(document, body);
       const int status = request(pairingURL + "/card", &body);
@@ -223,23 +237,30 @@ static bool begin() {
   return true;
 }
 
-static bool pairingActive() {
-  Pairing state{};
+static bool readPairing(Pairing& state) {
   return pairingState && online() && xQueuePeek(pairingState, &state, 0) == pdTRUE &&
          state.id[0] && time(nullptr) < state.expires;
 }
 
-static bool submitCard(const String& uid, const char* name) {
-  static char submitted[33]{};
+static bool pairingActive() {
   Pairing state{};
-  if (!pairingState || !online() || xQueuePeek(pairingState, &state, 0) != pdTRUE ||
-      !state.id[0] || time(nullptr) >= state.expires || strcmp(submitted, state.id) == 0) return false;
+  return readPairing(state);
+}
+
+static bool canSubmitCard(const Pairing& attempt) {
+  return strcmp(submittedPairing, attempt.id) != 0 && uxQueueSpacesAvailable(pairingCard) > 0;
+}
+
+static bool submitCard(const Pairing& attempt, const String& uid, const char* name, const char* error = nullptr) {
+  if (!canSubmitCard(attempt)) return false;
   Card card{};
-  memcpy(card.id, state.id, sizeof(card.id));
+  memcpy(card.id, attempt.id, sizeof(card.id));
   strlcpy(card.uid, uid.c_str(), sizeof(card.uid));
   strlcpy(card.name, name, sizeof(card.name));
+  card.error = error;
+  card.registration = attempt.registrationName[0] != '\0';
   if (xQueueSend(pairingCard, &card, 0) != pdTRUE) return false;
-  memcpy(submitted, state.id, sizeof(submitted));
+  memcpy(submittedPairing, attempt.id, sizeof(submittedPairing));
   return true;
 }
 
@@ -259,7 +280,9 @@ namespace CloudSync {
 inline bool begin() { return false; }
 inline bool enqueue(String&&) { return false; }
 inline bool pairingActive() { return false; }
-inline bool submitCard(const String&, const char*) { return false; }
+inline bool readPairing(Pairing&) { return false; }
+inline bool canSubmitCard(const Pairing&) { return false; }
+inline bool submitCard(const Pairing&, const String&, const char*, const char* = nullptr) { return false; }
 inline void reportOperation(const OperationState&) {}
 inline bool takeModeCommand(ModeCommand&) { return false; }
 }

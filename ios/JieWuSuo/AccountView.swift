@@ -77,6 +77,8 @@ struct MyLoansView: View {
 struct AccountView: View {
     let store: LendingStore
     @State private var confirmUnbind = false
+    @State private var showRegistration = false
+    @State private var registrationName = ""
 
     var body: some View {
         NavigationStack {
@@ -134,6 +136,7 @@ struct AccountView: View {
                 }
             }
             .refreshable { await store.refresh() }
+            .sheet(isPresented: $showRegistration) { registrationForm }
             .confirmationDialog("取消綁定使用者卡？", isPresented: $confirmUnbind, titleVisibility: .visible) {
                 Button("取消綁定", role: .destructive) { Task { await store.unbind() } }
                 Button("保留綁定", role: .cancel) {}
@@ -152,7 +155,7 @@ struct AccountView: View {
                 .foregroundStyle(.red)
                 .disabled(store.isUnbinding)
         } else if store.pairing != nil {
-            ProgressView(store.pairingReady ? "請在借還箱刷使用者卡" : "等待借還箱準備完成")
+            ProgressView(pairingMessage)
             Button("取消刷卡") { store.cancelPairing() }
                 .buttonStyle(LendingActionStyle())
         } else {
@@ -161,6 +164,51 @@ struct AccountView: View {
                 .disabled(!store.hasAccess)
             Text("請到借還箱旁，等畫面顯示可刷卡後，再刷已登錄的使用者卡。")
                 .foregroundStyle(.secondary)
+            Divider()
+            Button("註冊並綁定卡片", systemImage: "person.badge.plus") {
+                registrationName = ""
+                showRegistration = true
+            }
+            .buttonStyle(LendingActionStyle())
+            .disabled(!store.hasAccess)
+        }
+    }
+
+    private var pairingMessage: String {
+        if store.registrationSyncing { return "卡片已讀取，正在同步綁定" }
+        if !store.pairingReady { return "等待借還箱準備完成" }
+        return store.isRegisteringCard ? "請在借還箱刷未登錄的卡" : "請在借還箱刷使用者卡"
+    }
+
+    private var registrationForm: some View {
+        let name = registrationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = (1...48).contains(name.utf8.count) && !name.utf8.contains(where: { $0 < 32 })
+        return NavigationStack {
+            Form {
+                Section("顯示名稱") {
+                    TextField("輸入顯示名稱", text: $registrationName)
+                        .autocorrectionDisabled()
+                    if !name.isEmpty && !valid {
+                        Text("名稱太長或含有不支援的字元。").foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    Button("開始註冊") {
+                        store.startPairing(registrationName: name)
+                        showRegistration = false
+                    }
+                    .disabled(!valid)
+                } footer: {
+                    Text("等 App 提示後，請在借還箱感應一張未登錄的卡片。")
+                }
+            }
+            .navigationTitle("註冊使用者卡")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showRegistration = false }
+                }
+            }
         }
     }
 }

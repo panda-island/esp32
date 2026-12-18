@@ -30,17 +30,20 @@ export async function handleOperation(request, env, device, reader, helpers) {
             }
             const sessionUntil = data.remaining > 0 ? Math.min(data.sessionUntil, now + data.remaining) : null;
             const state = await prepare(
-                `INSERT INTO box_operation(device, mode, status, session_until, updated_at)
-                 VALUES(?, ?, ?, ?, ?)
+                `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register)
+                 VALUES(?, ?, ?, ?, ?, ?)
                  ON CONFLICT(device) DO UPDATE SET mode=excluded.mode, status=excluded.status,
-                     session_until=excluded.session_until, updated_at=excluded.updated_at,
+                     session_until=excluded.session_until, updated_at=excluded.updated_at, can_register=excluded.can_register,
                      command_result=CASE WHEN command_id=? AND command_result IS NULL THEN ? ELSE command_result END
                  RETURNING command_id, command_mode, command_until, command_result`,
                 device, data.mode, statuses.has(data.status) ? data.status : "READY", sessionUntil, now,
+                data.canRegister === true ? 1 : 0,
                 data.ack ?? null, data.result ?? null
             ).first();
             const pairing = await prepare(
-                "SELECT id, expires FROM pairing WHERE device = ? AND expires > ? AND subject IS NULL", device, now
+                `SELECT id, expires, registration_name AS registrationName FROM pairing
+                 WHERE device=? AND expires>? AND subject IS NULL AND registration_error IS NULL
+                 AND (registration_name IS NULL OR ?=1)`, device, now, data.canRegister === true ? 1 : 0
             ).first();
             return respond(200, {
                 pairing,

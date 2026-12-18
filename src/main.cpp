@@ -290,6 +290,23 @@ void updateCloudOperation() {
     CloudSync::reportOperation(state);
   }
 }
+void registerCloudCard(const CloudSync::Pairing& pairing, const String& uid) {
+  if (!CloudSync::canSubmitCard(pairing)) return;
+  const char* error = nullptr;
+  const char* name = pairing.registrationName;
+  if (model.item(uid.c_str()) >= 0) error = "item_card";
+  else if (model.person(uid.c_str()) >= 0) error = "already_registered";
+  else if (!validUid(uid) || !validText(name)) error = "save_failed";
+  else if (!model.addPerson({uid.c_str(), name})) error = "capacity";
+  else if (!save()) {
+    model.people.pop_back();
+    error = "save_failed";
+  }
+  if (CloudSync::submitCard(pairing, uid, name, error) && !error) {
+    startSuccessFlash();
+    announce("PAIRING_CARD_SENT");
+  }
+}
 void scan(const String& uid){
  if (captureArmed) {
   const bool stillWaiting = captureRemainingMs() > 0;
@@ -304,9 +321,11 @@ void scan(const String& uid){
  lastUid=uid;Serial.println("UID: "+uid);
  if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
- if(CloudSync::pairingActive()){
+ CloudSync::Pairing pairing{};
+ if(activeUid.isEmpty() && !relayOn.load() && CloudSync::readPairing(pairing)){
+  if(pairing.registrationName[0]){registerCloudCard(pairing,uid);return;}
   if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
-  if(CloudSync::submitCard(uid,model.people[p].name.c_str())){
+  if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str())){
    startSuccessFlash();
    announce("PAIRING_CARD_SENT");
   }

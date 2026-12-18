@@ -12,6 +12,8 @@ final class LendingStore {
     private(set) var isBound = false
     private(set) var pairing: CardPairing?
     private(set) var pairingReady = false
+    private(set) var isRegisteringCard = false
+    private(set) var registrationSyncing = false
     private(set) var isUnbinding = false
     private(set) var accountError: String?
     private(set) var remindersAllowed = false
@@ -73,23 +75,25 @@ final class LendingStore {
         await refreshProfile()
     }
 
-    func startPairing() {
+    func startPairing(registrationName: String? = nil) {
         guard let connection, hasAccess, !isBound, pairing == nil else { return }
         do {
             let attempt = try CardPairing()
             pairing = attempt
             pairingReady = false
+            isRegisteringCard = registrationName != nil
+            registrationSyncing = false
             accountError = nil
-            pairingTask = Task { await waitForCard(connection, attempt: attempt) }
+            pairingTask = Task { await waitForCard(connection, attempt: attempt, registrationName: registrationName) }
         } catch {
             accountError = error.localizedDescription
         }
     }
 
-    private func waitForCard(_ connection: ServerConnection, attempt: CardPairing) async {
+    private func waitForCard(_ connection: ServerConnection, attempt: CardPairing, registrationName: String?) async {
         do {
             let token = try ReadToken.load()
-            _ = try await client.pair(connection, token: token, attempt: attempt, method: "POST")
+            _ = try await client.pair(connection, token: token, attempt: attempt, method: "POST", registrationName: registrationName)
             let timeout = ContinuousClock.now + .seconds(55)
             while ContinuousClock.now < timeout {
                 try Task.checkCancellation()
@@ -100,12 +104,14 @@ final class LendingStore {
                     isBound = true
                     profile = LoanProfile(name: name, items: [], quota: nil)
                     pairing = nil
+                    registrationSyncing = false
                     remindersAllowed = await reminders.isAllowed()
                     registerForPushIfAllowed()
                     await refreshProfile()
                     return
                 }
                 pairingReady = status?.ready == true
+                registrationSyncing = status?.syncing == true
                 try await Task.sleep(for: .seconds(2))
             }
             throw ConnectionError.pairingExpired
@@ -114,6 +120,7 @@ final class LendingStore {
                 accountError = (error as? ConnectionError)?.errorDescription ?? "連線中斷，請重新綁定。"
                 pairing = nil
                 pairingReady = false
+                registrationSyncing = false
                 if let token = try? ReadToken.load() {
                     _ = try? await client.pair(connection, token: token, attempt: attempt, method: "DELETE")
                 }
@@ -126,6 +133,7 @@ final class LendingStore {
         pairingTask?.cancel()
         pairing = nil
         pairingReady = false
+        registrationSyncing = false
         Task {
             if let token = try? ReadToken.load() {
                 _ = try? await client.pair(connection, token: token, attempt: attempt, method: "DELETE")

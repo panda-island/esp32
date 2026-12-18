@@ -4,6 +4,8 @@ enum ConnectionError: LocalizedError {
     case invalidURL, invalidDevice, missingToken, keychain, rejected, noSnapshot, badResponse
     case pairingBusy, pairingExpired, cardRemoved
     case operationBusy
+    case registrationFirmwareRequired, registrationReaderUnavailable, invalidRegistrationName
+    case itemCard, alreadyRegistered, registrationCapacity, registrationSaveFailed
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +20,13 @@ enum ConnectionError: LocalizedError {
         case .pairingExpired: "綁定時間已結束，請重新開始。"
         case .cardRemoved: "這張使用者卡已失效，請重新綁定。"
         case .operationBusy: "借還箱忙碌或已離線，請稍後再試。"
+        case .registrationFirmwareRequired: "借還箱需要更新韌體，才能在 App 註冊新卡。"
+        case .registrationReaderUnavailable: "借還箱目前無法註冊，請確認 Wi-Fi 和讀卡器。"
+        case .invalidRegistrationName: "請輸入 1 至 48 個 UTF-8 位元組的名稱。"
+        case .itemCard: "這張是物品卡，請換一張未登錄的卡片。"
+        case .alreadyRegistered: "這張已是使用者卡，請選「綁定使用者卡」。"
+        case .registrationCapacity: "使用者卡已達上限，請聯絡管理員。"
+        case .registrationSaveFailed: "借還箱無法儲存新卡，請稍後再試。"
         }
     }
 }

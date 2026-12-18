@@ -19,14 +19,27 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
     }
 
     func pair(_ connection: ServerConnection, token: String, attempt: CardPairing,
-              method: String) async throws -> PairingStatus? {
-        let (data, status) = try await send(connection.endpoint("pairing"), token: token, method: method, attempt: attempt)
+              method: String, registrationName: String? = nil) async throws -> PairingStatus? {
+        let body = try registrationName.map { try JSONEncoder().encode(["name": $0]) }
+        let (data, status) = try await send(connection.endpoint("pairing"), token: token, method: method,
+                                            attempt: attempt, body: body)
         switch status {
         case 200, 202: return try decode(PairingStatus.self, from: data)
         case 201, 204: return nil
+        case 400 where registrationName != nil: throw ConnectionError.invalidRegistrationName
         case 401: throw ConnectionError.rejected
         case 409: throw ConnectionError.pairingBusy
         case 410: throw ConnectionError.pairingExpired
+        case 412: throw ConnectionError.registrationFirmwareRequired
+        case 422:
+            let code = try? JSONDecoder().decode([String: String].self, from: data)["error"]
+            switch code {
+            case "already_registered": throw ConnectionError.alreadyRegistered
+            case "item_card": throw ConnectionError.itemCard
+            case "capacity": throw ConnectionError.registrationCapacity
+            default: throw ConnectionError.registrationSaveFailed
+            }
+        case 503 where registrationName != nil: throw ConnectionError.registrationReaderUnavailable
         default: throw ConnectionError.badResponse
         }
     }
