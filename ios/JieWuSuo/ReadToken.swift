@@ -2,16 +2,16 @@ import Foundation
 import Security
 
 enum ReadToken {
-    private static var query: [String: Any] {
+    private static func query(binding: Bool) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "tw.pandaisland.jiewusuo.connection",
-            kSecAttrAccount as String: "read-token"
+            kSecAttrAccount as String: binding ? "card-binding" : "read-token"
         ]
     }
 
-    static func load() throws -> String {
-        var request = query
+    static func load(binding: Bool = false) throws -> String {
+        var request = query(binding: binding)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -22,15 +22,15 @@ enum ReadToken {
         return token
     }
 
-    static func save(_ token: String) throws {
+    static func save(_ token: String, binding: Bool = false) throws {
         let value = Data(token.utf8)
-        var request = query
+        var request = query(binding: binding)
         request[kSecValueData as String] = value
         request[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let status = SecItemAdd(request as CFDictionary, nil)
         if status == errSecDuplicateItem {
             let changes = [kSecValueData as String: value]
-            guard SecItemUpdate(query as CFDictionary, changes as CFDictionary) == errSecSuccess else {
+            guard SecItemUpdate(query(binding: binding) as CFDictionary, changes as CFDictionary) == errSecSuccess else {
                 throw ConnectionError.keychain
             }
         } else if status != errSecSuccess {
@@ -38,8 +38,8 @@ enum ReadToken {
         }
     }
 
-    static func remove() throws {
-        let status = SecItemDelete(query as CFDictionary)
+    static func remove(binding: Bool = false) throws {
+        let status = SecItemDelete(query(binding: binding) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw ConnectionError.keychain
         }

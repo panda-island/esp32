@@ -3,6 +3,7 @@ import Foundation
 enum ConnectionDefaults {
     static let address = "https://rfid-lending-api.mingray-chen0221.workers.dev"
     static let deviceID = "borrow-box-01"
+    static let server = try? ServerConnection(address: address, deviceID: deviceID)
 
     static func bundledReadToken() -> String? {
         guard let url = Bundle.main.url(forResource: "PrivateConnection", withExtension: "plist"),

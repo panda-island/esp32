@@ -14,16 +14,16 @@ struct JieWuSuoApp: App {
                 Tab("借還紀錄", systemImage: "clock.arrow.circlepath") {
                     HistoryView(store: store)
                 }
-                Tab("設定", systemImage: "gearshape") {
-                    SettingsView(store: store)
+                Tab("我的借用", systemImage: "person.crop.circle") {
+                    AccountView(store: store)
                 }
             }
             .tint(Color(red: 0.10, green: 0.51, blue: 0.40))
             .task(id: scenePhase) {
-                if scenePhase == .active { store.connectToPersonalDefaultIfNeeded() }
+                if scenePhase == .active { await store.activate() }
             }
-            .task(id: scenePhase == .active && store.connection != nil) {
-                guard scenePhase == .active, store.connection != nil else { return }
+            .task(id: scenePhase == .active && store.hasAccess) {
+                guard scenePhase == .active, store.hasAccess else { return }
                 while !Task.isCancelled {
                     await store.refresh()
                     do {

@@ -4,82 +4,157 @@ import Observation
 @MainActor
 @Observable
 final class LendingStore {
-    private(set) var connection: ServerConnection?
+    let connection = ConnectionDefaults.server
     private(set) var snapshot: Snapshot?
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
+    private(set) var profile: LoanProfile?
+    private(set) var isBound = false
+    private(set) var pairing: CardPairing?
+    private(set) var pairingReady = false
+    private(set) var isUnbinding = false
+    private(set) var accountError: String?
+    private(set) var remindersAllowed = false
+    private(set) var hasAccess = false
 
     private let client = SnapshotClient()
-    private let defaultsKey = "server-connection"
-    private let automaticConnectionKey = "did-choose-connection"
-    private var refreshID = UUID()
+    private let reminders = LoanReminders()
+    @ObservationIgnored private var pairingTask: Task<Void, Never>?
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: defaultsKey) {
-            connection = try? JSONDecoder().decode(ServerConnection.self, from: data)
+    var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
+
+    func activate() async {
+        if let token = ConnectionDefaults.bundledReadToken() {
+            try? ReadToken.save(token)
+        } else if let data = UserDefaults.standard.data(forKey: "server-connection"),
+                  let previous = try? JSONDecoder().decode(ServerConnection.self, from: data),
+                  previous != connection {
+            try? ReadToken.remove()
         }
-    }
-
-    var displaySnapshot: Snapshot? { connection == nil ? .demo : snapshot }
-
-    func connectToPersonalDefaultIfNeeded() {
-        guard connection == nil, !UserDefaults.standard.bool(forKey: automaticConnectionKey),
-              let key = ConnectionDefaults.bundledReadToken() else { return }
-        do {
-            try configure(address: ConnectionDefaults.address, deviceID: ConnectionDefaults.deviceID, token: key)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func configure(address: String, deviceID: String, token: String) throws {
-        let next = try ServerConnection(address: address, deviceID: deviceID)
-        let key = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard key.wholeMatch(of: /[A-Za-z0-9_-]{24,256}/) != nil else {
-            if key.isEmpty { throw ConnectionError.missingToken }
-            throw ConnectionError.rejected
-        }
-        let data = try JSONEncoder().encode(next)
-        try ReadToken.save(key)
-        UserDefaults.standard.set(data, forKey: defaultsKey)
-        UserDefaults.standard.set(true, forKey: automaticConnectionKey)
-        if next != connection {
-            snapshot = nil
-        }
-        refreshID = UUID()
-        isRefreshing = false
-        errorMessage = nil
-        connection = next
-    }
-
-    func disconnect() throws {
-        try ReadToken.remove()
-        UserDefaults.standard.set(true, forKey: automaticConnectionKey)
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
-        refreshID = UUID()
-        isRefreshing = false
-        snapshot = nil
-        connection = nil
-        errorMessage = nil
+        UserDefaults.standard.removeObject(forKey: "server-connection")
+        hasAccess = (try? ReadToken.load()) != nil
+        isBound = (try? ReadToken.load(binding: true)) != nil
+        remindersAllowed = await reminders.isAllowed()
     }
 
     func refresh() async {
-        guard let connection, !isRefreshing, !Task.isCancelled else { return }
-        let id = UUID()
-        refreshID = id
+        guard let connection, hasAccess, !isRefreshing, !Task.isCancelled else { return }
         isRefreshing = true
-        defer {
-            if refreshID == id { isRefreshing = false }
-        }
+        defer { isRefreshing = false }
         do {
             let result = try await client.fetch(connection, token: ReadToken.load())
-            guard refreshID == id, !Task.isCancelled else { return }
+            try Task.checkCancellation()
             snapshot = result
             errorMessage = nil
         } catch {
-            guard refreshID == id, !Task.isCancelled else { return }
-            errorMessage = (error as? ConnectionError)?.errorDescription
-                ?? "暫時無法讀取借還箱資料，請檢查網路和伺服器。"
+            if !Task.isCancelled {
+                errorMessage = (error as? ConnectionError)?.errorDescription
+                    ?? "暫時無法讀取借還箱資料，請檢查網路。"
+            }
+        }
+        await refreshProfile()
+    }
+
+    func startPairing() {
+        guard let connection, hasAccess, !isBound, pairing == nil else { return }
+        do {
+            let attempt = try CardPairing()
+            pairing = attempt
+            pairingReady = false
+            accountError = nil
+            pairingTask = Task { await waitForCard(connection, attempt: attempt) }
+        } catch {
+            accountError = error.localizedDescription
+        }
+    }
+
+    private func waitForCard(_ connection: ServerConnection, attempt: CardPairing) async {
+        do {
+            let token = try ReadToken.load()
+            _ = try await client.pair(connection, token: token, attempt: attempt, method: "POST")
+            let timeout = ContinuousClock.now + .seconds(55)
+            while ContinuousClock.now < timeout {
+                try Task.checkCancellation()
+                let status = try await client.pair(connection, token: token, attempt: attempt, method: "GET")
+                try Task.checkCancellation()
+                if let name = status?.name {
+                    try ReadToken.save(attempt.proof, binding: true)
+                    isBound = true
+                    profile = LoanProfile(name: name, items: [])
+                    pairing = nil
+                    remindersAllowed = (try? await reminders.requestPermission()) ?? false
+                    await refreshProfile()
+                    return
+                }
+                pairingReady = status?.ready == true
+                try await Task.sleep(for: .seconds(2))
+            }
+            throw ConnectionError.pairingExpired
+        } catch {
+            if !Task.isCancelled && pairing?.id == attempt.id {
+                accountError = (error as? ConnectionError)?.errorDescription ?? "連線中斷，請重新綁定。"
+                pairing = nil
+                pairingReady = false
+                if let token = try? ReadToken.load() {
+                    _ = try? await client.pair(connection, token: token, attempt: attempt, method: "DELETE")
+                }
+            }
+        }
+    }
+
+    func cancelPairing() {
+        guard let connection, let attempt = pairing else { return }
+        pairingTask?.cancel()
+        pairing = nil
+        pairingReady = false
+        Task {
+            if let token = try? ReadToken.load() {
+                _ = try? await client.pair(connection, token: token, attempt: attempt, method: "DELETE")
+            }
+        }
+    }
+
+    func unbind() async {
+        guard let connection, isBound, !isUnbinding else { return }
+        isUnbinding = true
+        defer { isUnbinding = false }
+        do {
+            let proof = try ReadToken.load(binding: true)
+            _ = try await client.profile(connection, proof: proof, method: "DELETE")
+            try clearBinding()
+        } catch {
+            accountError = (error as? ConnectionError)?.errorDescription ?? "無法取消綁定，請確認網路後再試。"
+        }
+    }
+
+    func enableReminders() async {
+        remindersAllowed = (try? await reminders.requestPermission()) ?? false
+        await refreshProfile()
+    }
+
+    private func clearBinding() throws {
+        try ReadToken.remove(binding: true)
+        isBound = false
+        profile = nil
+        accountError = nil
+        reminders.cancel()
+    }
+
+    private func refreshProfile() async {
+        guard let connection, isBound, !isUnbinding, !Task.isCancelled,
+              let proof = try? ReadToken.load(binding: true) else { return }
+        do {
+            let latest = try await client.profile(connection, proof: proof)
+            guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
+            profile = latest
+            accountError = nil
+            if let latest { try await reminders.update(for: latest.items) }
+        } catch {
+            guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
+            if case ConnectionError.cardRemoved = error {
+                try? clearBinding()
+            }
+            accountError = (error as? ConnectionError)?.errorDescription ?? "暫時無法更新我的借用與到期提醒。"
         }
     }
 }

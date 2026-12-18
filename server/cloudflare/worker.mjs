@@ -1,7 +1,7 @@
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
-const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/snapshot$/;
+const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile)$/;
 const encoder = new TextEncoder();
 
 function respond(status, body) {
@@ -36,6 +36,24 @@ function timestamp(value) {
     return value || null;
 }
 
+async function hash(value) {
+    return hex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+}
+
+function hex(buffer) {
+    return Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function makeIDKey(token) {
+    return crypto.subtle.importKey(
+        "raw", encoder.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
+    );
+}
+
+async function cardID(key, uid) {
+    return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(uid)));
+}
+
 async function readSnapshot(request) {
     if (Number(request.headers.get("content-length")) > maxBody || !request.body) return undefined;
     const reader = request.body.getReader();
@@ -66,36 +84,145 @@ async function publicSnapshot(payload, token) {
         people.set(uid, shortText(name));
     }
     const used = new Set(people.keys());
-    const hashKey = await crypto.subtle.importKey(
-        "raw", encoder.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-    );
+    const hashKey = await makeIDKey(token);
+    const subjects = new Map(await Promise.all(Array.from(people, async ([uid, name]) => [uid, {
+        id: await cardID(hashKey, uid), name
+    }])));
     const items = await Promise.all(limitedList(payload.items, 50).map(async item => {
         const { uid, name, category, borrower, due } = item;
         if (typeof uid !== "string" || !uidPattern.test(uid) || used.has(uid) ||
             (borrower !== "" && !people.has(borrower))) throw new Error("Invalid item");
         used.add(uid);
-        const digest = await crypto.subtle.sign("HMAC", hashKey, encoder.encode(uid));
-        const id = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-        return { id, name: shortText(name), category: shortText(category), borrower: people.get(borrower) ?? null,
+        return { id: await cardID(hashKey, uid), name: shortText(name), category: shortText(category),
+            borrower: people.get(borrower) ?? null, borrowerID: subjects.get(borrower)?.id ?? null,
             due: timestamp(due) };
     }));
     const events = limitedList(payload.events, 20).toReversed().map(({ action, user, item, at }, id) => {
         if (action !== "BORROWED" && action !== "RETURNED") throw new Error("Invalid action");
         return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at) };
     });
-    return { syncedAt: Math.floor(Date.now() / 1000), items, events };
+    return { syncedAt: Math.floor(Date.now() / 1000), items, events, people: Array.from(subjects.values()) };
+}
+
+async function handlePairing(request, env, device, action) {
+    const { DB, RFID_READ_TOKEN, RFID_WRITE_TOKEN } = env;
+    const prepare = (sql, ...values) => DB.prepare(sql).bind(...values);
+    const now = Math.floor(Date.now() / 1000);
+    const method = request.method;
+    const auth = request.headers.get("authorization");
+    const firmware = action.startsWith("pairing/");
+    if (device !== env.RFID_DEVICE_ID ||
+        (action !== "profile" && !(await isAuthorized(auth, firmware ? RFID_WRITE_TOKEN : RFID_READ_TOKEN)))) {
+        return respond(401, { error: "unauthorized" });
+    }
+    try {
+        if (action === "pairing/active" && method === "GET") {
+            const row = await prepare(
+                "SELECT id, expires FROM pairing WHERE device = ? AND expires > ? AND subject IS NULL", device, now
+            ).first();
+            return row ? respond(200, row) : respond(204);
+        }
+        if (action === "pairing/armed" && method === "PUT") {
+            const id = await readSnapshot(request).then(data => data?.id, () => undefined);
+            if (!/^[a-f0-9]{32}$/.test(id)) return respond(400, { error: "invalid_pairing" });
+            await prepare(
+                "UPDATE pairing SET armed = 1 WHERE device = ? AND id = ? AND expires > ? AND armed = 0", device, id, now
+            ).run();
+            return respond(204);
+        }
+        if (action === "pairing/card" && method === "PUT") {
+            let data;
+            try {
+                data = await readSnapshot(request);
+                if (!/^[a-f0-9]{32}$/.test(data?.id) || typeof data.uid !== "string" || !uidPattern.test(data.uid)) {
+                    return respond(400, { error: "invalid_card" });
+                }
+                shortText(data.name);
+            } catch {
+                return respond(400, { error: "invalid_card" });
+            }
+            const subject = await cardID(await makeIDKey(RFID_WRITE_TOKEN), data.uid);
+            const row = await prepare(
+                "UPDATE pairing SET subject = ?, name = ?, expires = ? WHERE device = ? AND id = ? AND expires > ? AND subject IS NULL RETURNING id",
+                subject, data.name, now + 90, device, data.id, now
+            ).first();
+            return row ? respond(204) : respond(409, { error: "pairing_expired" });
+        }
+        if (action === "pairing") {
+            const proof = request.headers.get("x-pairing-proof") ?? "";
+            const id = request.headers.get("x-pairing-id") ?? "";
+            if (!/^[a-f0-9]{64}$/.test(proof) || !/^[a-f0-9]{32}$/.test(id)) return respond(400, { error: "invalid_pairing" });
+            const digest = await hash(proof);
+            if (method === "POST") {
+                const row = await prepare(
+                    `INSERT INTO pairing(device, id, proof, expires) VALUES (?, ?, ?, ?)
+                     ON CONFLICT(device) DO UPDATE SET id = excluded.id, proof = excluded.proof, expires = excluded.expires,
+                     subject = NULL, name = NULL, armed = 0 WHERE pairing.expires <= ? RETURNING expires`,
+                    device, id, digest, now + 45, now
+                ).first();
+                return row ? respond(201, row) : respond(409, { error: "pairing_busy" });
+            }
+            if (method === "GET") {
+                const result = await DB.batch([
+                    prepare(`INSERT INTO bindings(device, proof, subject, name)
+                             SELECT device, proof, subject, name FROM pairing
+                             WHERE device = ? AND id = ? AND proof = ? AND expires > ? AND subject IS NOT NULL
+                             ON CONFLICT(device, proof) DO NOTHING`, device, id, digest, now),
+                    prepare("SELECT name FROM bindings WHERE device = ? AND proof = ?", device, digest),
+                    prepare("DELETE FROM pairing WHERE device = ? AND id = ? AND proof = ? AND subject IS NOT NULL", device, id, digest),
+                    prepare("SELECT armed FROM pairing WHERE device = ? AND id = ? AND proof = ? AND expires > ?", device, id, digest, now)
+                ]);
+                const user = result[1].results[0];
+                return user ? respond(200, user)
+                    : result[3].results.length ? respond(202, { ready: Boolean(result[3].results[0].armed) })
+                        : respond(410, { error: "pairing_expired" });
+            }
+            if (method === "DELETE") {
+                await DB.batch([
+                    prepare("DELETE FROM pairing WHERE device = ? AND id = ? AND proof = ?", device, id, digest),
+                    prepare("DELETE FROM bindings WHERE device = ? AND proof = ?", device, digest)
+                ]);
+                return respond(204);
+            }
+        }
+        if (action === "profile") {
+            const proof = auth?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+            if (!proof) return respond(401, { error: "unauthorized" });
+            const digest = await hash(proof);
+            if (method === "DELETE") {
+                await prepare("DELETE FROM bindings WHERE device = ? AND proof = ?", device, digest).run();
+                return respond(204);
+            }
+            if (method === "GET") {
+                const binding = await prepare("SELECT subject, name FROM bindings WHERE device = ? AND proof = ?", device, digest).first();
+                if (!binding) return respond(401, { error: "unauthorized" });
+                const row = await prepare("SELECT payload FROM snapshots WHERE device = ?", device).first();
+                if (!row) return respond(404, { error: "no_snapshot" });
+                const snapshot = JSON.parse(row.payload);
+                if (!snapshot.people) return respond(404, { error: "no_snapshot" });
+                const person = snapshot.people.find(entry => entry.id === binding.subject);
+                if (!person) return respond(401, { error: "card_removed" });
+                return respond(200, { name: person.name, items: snapshot.items.filter(item => item.borrowerID === person.id) });
+            }
+        }
+    } catch {
+        return respond(503, { error: "storage_unavailable" });
+    }
+    return respond(405, { error: "method_not_allowed" });
 }
 
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
-        const device = url.search ? null : url.pathname.match(routePattern)?.[1];
+        const [, device, action] = url.search ? [] : (url.pathname.match(routePattern) ?? []);
         const { DB, RFID_DEVICE_ID, RFID_READ_TOKEN, RFID_WRITE_TOKEN } = env;
         if (url.pathname === "/health" && request.method === "GET") return respond(200, { ok: true });
-        if (!device || !["GET", "PUT"].includes(request.method)) return respond(404, { error: "not_found" });
+        if (!device) return respond(404, { error: "not_found" });
         if (!DB || typeof RFID_READ_TOKEN !== "string" || typeof RFID_WRITE_TOKEN !== "string" ||
             !keyPattern.test(RFID_READ_TOKEN) || !keyPattern.test(RFID_WRITE_TOKEN) ||
             RFID_READ_TOKEN === RFID_WRITE_TOKEN) return respond(503, { error: "configuration_unavailable" });
+        if (action !== "snapshot") return handlePairing(request, env, device, action);
+        if (!["GET", "PUT"].includes(request.method)) return respond(405, { error: "method_not_allowed" });
         const reading = request.method === "GET";
         const token = reading ? RFID_READ_TOKEN : RFID_WRITE_TOKEN;
         if (!(await isAuthorized(request.headers.get("authorization"), token)) || device !== RFID_DEVICE_ID) {
@@ -114,7 +241,10 @@ export default {
         try {
             if (reading) {
                 const row = await DB.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(device).first();
-                return row ? respond(200, JSON.parse(row.payload)) : respond(404, { error: "no_snapshot" });
+                if (!row) return respond(404, { error: "no_snapshot" });
+                const { people, ...snapshot } = JSON.parse(row.payload);
+                snapshot.items = snapshot.items.map(({ borrowerID, ...item }) => item);
+                return respond(200, snapshot);
             }
             await DB.prepare(
                 "INSERT INTO snapshots(device, payload) VALUES (?, ?) ON CONFLICT(device) DO UPDATE SET payload = excluded.payload"

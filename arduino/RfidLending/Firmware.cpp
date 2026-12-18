@@ -266,6 +266,14 @@ void scan(const String& uid){
  lastUid=uid;Serial.println("UID: "+uid);
  if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
+ if(CloudSync::pairingActive()){
+  if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
+  if(CloudSync::submitCard(uid,model.people[p].name.c_str())){
+   startSuccessFlash();
+   announce("PAIRING_CARD_SENT");
+  }
+  return;
+ }
  if(p>=0){
   if(!unlockDoor()){cancel("LOCK_ERROR");return;}
   activeUid=uid;
@@ -799,7 +807,7 @@ void loop(){
  if(!recoverReaderAfterRelaySwitch()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
   String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
-  if(captureArmed||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
+  if(captureArmed||CloudSync::pairingActive()||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
  }
 #if ENABLE_OLED
  static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();

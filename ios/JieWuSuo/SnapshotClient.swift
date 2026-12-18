@@ -9,19 +9,58 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
     }
 
     func fetch(_ connection: ServerConnection, token: String) async throws -> Snapshot {
-        var request = URLRequest(url: connection.snapshotURL, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: 10)
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request, delegate: self)
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case 200:
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .secondsSince1970
-            return try decoder.decode(Snapshot.self, from: data)
+        let (data, status) = try await send(connection.snapshotURL, token: token)
+        switch status {
+        case 200: return try decode(Snapshot.self, from: data)
         case 401: throw ConnectionError.rejected
         case 404: throw ConnectionError.noSnapshot
         default: throw ConnectionError.badResponse
         }
+    }
+
+    func pair(_ connection: ServerConnection, token: String, attempt: CardPairing,
+              method: String) async throws -> PairingStatus? {
+        let (data, status) = try await send(connection.endpoint("pairing"), token: token, method: method, attempt: attempt)
+        switch status {
+        case 200, 202: return try decode(PairingStatus.self, from: data)
+        case 201, 204: return nil
+        case 401: throw ConnectionError.rejected
+        case 409: throw ConnectionError.pairingBusy
+        case 410: throw ConnectionError.pairingExpired
+        default: throw ConnectionError.badResponse
+        }
+    }
+
+    func profile(_ connection: ServerConnection, proof: String, method: String = "GET") async throws -> LoanProfile? {
+        let (data, status) = try await send(connection.endpoint("profile"), token: proof, method: method)
+        switch status {
+        case 200: return try decode(LoanProfile.self, from: data)
+        case 204: return nil
+        case 401: throw ConnectionError.cardRemoved
+        case 404: throw ConnectionError.noSnapshot
+        default: throw ConnectionError.badResponse
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        return try decoder.decode(type, from: data)
+    }
+
+    private func send(_ url: URL, token: String, method: String = "GET",
+                      attempt: CardPairing? = nil) async throws -> (Data, Int) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 10)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let attempt {
+            request.setValue(attempt.id, forHTTPHeaderField: "X-Pairing-ID")
+            request.setValue(attempt.proof, forHTTPHeaderField: "X-Pairing-Proof")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: self)
+        guard let response = response as? HTTPURLResponse else { throw ConnectionError.badResponse }
+        return (data, response.statusCode)
     }
 }

@@ -5,14 +5,14 @@ struct SyncStatusView: View {
 
     var body: some View {
         Section {
-            if store.connection == nil {
+            if !store.hasAccess {
                 Label("目前顯示示範資料", systemImage: "info.circle")
-                Text("可在設定中連接自己的借還箱。").foregroundStyle(.secondary)
+                Text("安裝借還箱專用版後即可連線。").foregroundStyle(.secondary)
             }
             if let error = store.errorMessage {
                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
-            if store.connection != nil {
+            if store.hasAccess {
                 if let snapshot = store.snapshot {
                     LabeledContent("裝置最後同步", value: snapshot.syncedAt.formatted(date: .abbreviated, time: .shortened))
                 } else if store.isRefreshing {

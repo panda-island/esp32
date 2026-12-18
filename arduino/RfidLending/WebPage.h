@@ -263,6 +263,7 @@ const labels = {
   READY:'請刷使用者卡', LOCK_ERROR:'門鎖計時器異常，未解鎖',
   IDENTIFIED:'身分已確認，請刷物品卡', BORROWED:'借出成功', RETURNED:'歸還成功',
   UNKNOWN_CARD:'未登錄的卡片', UNKNOWN_ITEM:'找不到物品', NO_USER:'請先刷使用者卡',
+  PAIRING_NEEDS_USER_CARD:'App 綁定請刷已登錄的使用者卡', PAIRING_CARD_SENT:'使用者卡已讀取，請查看 App',
   NOT_BORROWED:'物品目前未借出', WRONG_OWNER:'僅原借用人可歸還',
   UNAVAILABLE:'物品已被借走', QUOTA_REACHED:'借用額度已滿', SAVE_FAILED:'儲存失敗，操作未生效',
   STORAGE_ERROR:'儲存資料異常，已停止借還',

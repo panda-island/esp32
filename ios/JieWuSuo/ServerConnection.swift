@@ -21,6 +21,10 @@ struct ServerConnection: Codable, Equatable {
     }
 
     var snapshotURL: URL {
-        baseURL.appending(path: "api/v1/devices").appending(component: deviceID).appending(component: "snapshot")
+        endpoint("snapshot")
+    }
+
+    func endpoint(_ name: String) -> URL {
+        baseURL.appending(path: "api/v1/devices").appending(component: deviceID).appending(component: name)
     }
 }
