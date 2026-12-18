@@ -36,8 +36,13 @@ struct AccountView: View {
                             Text("若已拒絕通知，可以在 iPhone 的設定開啟權限。")
                                 .foregroundStyle(.secondary)
                         }
+                        #if RFID_REMOTE_PUSH
+                        Text("借還箱同步後，伺服器會在到期前約一天推送提醒。")
+                            .foregroundStyle(.secondary)
+                        #else
                         Text("同步借用資料後，會在到期前一天提醒；距到期不足一天時，會在同步後提醒。")
                             .foregroundStyle(.secondary)
+                        #endif
                     }
                     Section("我的物品") {
                         if let profile = store.profile {

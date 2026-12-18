@@ -2,6 +2,9 @@ import SwiftUI
 
 @main
 struct JieWuSuoApp: App {
+    #if RFID_REMOTE_PUSH
+    @UIApplicationDelegateAdaptor(PushRegistration.self) private var pushRegistration
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = LendingStore()
 

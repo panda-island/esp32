@@ -20,6 +20,9 @@ final class LendingStore {
     private let client = SnapshotClient()
     private let reminders = LoanReminders()
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
+    #if RFID_REMOTE_PUSH
+    private var uploadedPushToken: String?
+    #endif
 
     var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
 
@@ -35,6 +38,7 @@ final class LendingStore {
         hasAccess = (try? ReadToken.load()) != nil
         isBound = (try? ReadToken.load(binding: true)) != nil
         remindersAllowed = await reminders.isAllowed()
+        registerForPushIfAllowed()
     }
 
     func refresh() async {
@@ -83,6 +87,7 @@ final class LendingStore {
                     profile = LoanProfile(name: name, items: [])
                     pairing = nil
                     remindersAllowed = (try? await reminders.requestPermission()) ?? false
+                    registerForPushIfAllowed()
                     await refreshProfile()
                     return
                 }
@@ -129,12 +134,22 @@ final class LendingStore {
 
     func enableReminders() async {
         remindersAllowed = (try? await reminders.requestPermission()) ?? false
+        registerForPushIfAllowed()
         await refreshProfile()
+    }
+
+    private func registerForPushIfAllowed() {
+        #if RFID_REMOTE_PUSH
+        if isBound && remindersAllowed { PushRegistration.register() }
+        #endif
     }
 
     private func clearBinding() throws {
         try ReadToken.remove(binding: true)
         isBound = false
+        #if RFID_REMOTE_PUSH
+        uploadedPushToken = nil
+        #endif
         profile = nil
         accountError = nil
         reminders.cancel()
@@ -148,7 +163,16 @@ final class LendingStore {
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
             profile = latest
             accountError = nil
+            #if RFID_REMOTE_PUSH
+            if remindersAllowed, let token = PushRegistration.token, token != uploadedPushToken {
+                try await client.registerPush(connection, proof: proof, deviceToken: token)
+                guard (try? ReadToken.load(binding: true)) == proof else { return }
+                uploadedPushToken = token
+                reminders.cancel()
+            }
+            #else
             if let latest { try await reminders.update(for: latest.items) }
+            #endif
         } catch {
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
             if case ConnectionError.cardRemoved = error {

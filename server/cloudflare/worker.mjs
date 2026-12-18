@@ -1,7 +1,9 @@
+import { sendDueNotifications } from "./push.mjs";
+
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
-const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile)$/;
+const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|push)$/;
 const encoder = new TextEncoder();
 
 function respond(status, body) {
@@ -112,7 +114,7 @@ async function handlePairing(request, env, device, action) {
     const auth = request.headers.get("authorization");
     const firmware = action.startsWith("pairing/");
     if (device !== env.RFID_DEVICE_ID ||
-        (action !== "profile" && !(await isAuthorized(auth, firmware ? RFID_WRITE_TOKEN : RFID_READ_TOKEN)))) {
+        (!["profile", "push"].includes(action) && !(await isAuthorized(auth, firmware ? RFID_WRITE_TOKEN : RFID_READ_TOKEN)))) {
         return respond(401, { error: "unauthorized" });
     }
     try {
@@ -191,10 +193,27 @@ async function handlePairing(request, env, device, action) {
                 return respond(204);
             }
         }
-        if (action === "profile") {
+        if (action === "profile" || action === "push") {
             const proof = auth?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
             if (!proof) return respond(401, { error: "unauthorized" });
             const digest = await hash(proof);
+            if (action === "push" && method === "PUT") {
+                const data = await readSnapshot(request).catch(() => null);
+                const token = data?.token;
+                if (typeof token !== "string" || !/^(?:[a-f0-9]{2}){16,256}$/.test(token)) {
+                    return respond(400, { error: "invalid_push_token" });
+                }
+                const binding = await prepare("SELECT 1 FROM bindings WHERE device = ? AND proof = ?", device, digest).first();
+                if (!binding) return respond(401, { error: "unauthorized" });
+                const rows = await DB.batch([
+                    prepare("DELETE FROM push_devices WHERE token = ? AND proof <> ? AND EXISTS (SELECT 1 FROM bindings WHERE device = ? AND proof = ?)", token, digest, device, digest),
+                    prepare(`INSERT INTO push_devices(device, proof, token)
+                             SELECT device, proof, ? FROM bindings WHERE device = ? AND proof = ?
+                             ON CONFLICT(device, proof) DO UPDATE SET token = excluded.token RETURNING token`, token, device, digest)
+                ]);
+                return rows[1].results.length ? respond(204) : respond(401, { error: "unauthorized" });
+            }
+            if (action === "push") return respond(405, { error: "method_not_allowed" });
             if (method === "DELETE") {
                 await prepare("DELETE FROM bindings WHERE device = ? AND proof = ?", device, digest).run();
                 return respond(204);
@@ -218,6 +237,9 @@ async function handlePairing(request, env, device, action) {
 }
 
 export default {
+    async scheduled(_event, env) {
+        await sendDueNotifications(env);
+    },
     async fetch(request, env) {
         const url = new URL(request.url);
         const [, device, action] = url.search ? [] : (url.pathname.match(routePattern) ?? []);

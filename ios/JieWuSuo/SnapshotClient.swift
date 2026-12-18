@@ -42,6 +42,14 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    #if RFID_REMOTE_PUSH
+    func registerPush(_ connection: ServerConnection, proof: String, deviceToken: String) async throws {
+        let body = try JSONEncoder().encode(["token": deviceToken])
+        let (_, status) = try await send(connection.endpoint("push"), token: proof, method: "PUT", body: body)
+        guard status == 204 else { throw ConnectionError.badResponse }
+    }
+    #endif
+
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
@@ -49,12 +57,16 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
     }
 
     private func send(_ url: URL, token: String, method: String = "GET",
-                      attempt: CardPairing? = nil) async throws -> (Data, Int) {
+                      attempt: CardPairing? = nil, body: Data? = nil) async throws -> (Data, Int) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: 10)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         if let attempt {
             request.setValue(attempt.id, forHTTPHeaderField: "X-Pairing-ID")
             request.setValue(attempt.proof, forHTTPHeaderField: "X-Pairing-Proof")
