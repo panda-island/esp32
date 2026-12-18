@@ -24,7 +24,7 @@ xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
 xcrun simctl ui "$udid" appearance light
 xcrun simctl status_bar "$udid" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 \
-  --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+  --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
 xcrun simctl install "$udid" "$RUNNER_TEMP/screenshot-build/Build/Products/Debug-iphonesimulator/JieWuSuo.app"
 mkdir -p screenshots
 for name in 01-Inventory 02-My-Loans 03-History; do
