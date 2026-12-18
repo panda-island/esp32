@@ -18,7 +18,7 @@ PY
 echo "Selected $SIM_MODEL ($udid)"
 xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo -configuration Debug \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/screenshot-build" \
-  CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS=APP_STORE_SCREENSHOTS build -quiet
+  CODE_SIGNING_ALLOWED=NO "SWIFT_ACTIVE_COMPILATION_CONDITIONS=APP_STORE_SCREENSHOTS RFID_REMOTE_PUSH" build -quiet
 echo "Simulator build finished. Booting $SIM_MODEL"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
