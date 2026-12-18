@@ -99,9 +99,18 @@ void announce(const String& s) {
 }
 bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!=20)return false;for(char c:s)if(!isxdigit(static_cast<unsigned char>(c)))return false;return true;}
 bool validText(const String& s){if(s.length()<1||s.length()>48)return false;for(char c:s)if(static_cast<unsigned char>(c)<32)return false;return true;}
+bool readLoanHours(JsonObjectConst person, int& hours) {
+  const JsonVariantConst value = person["loanHours"];
+  hours = DEFAULT_LOAN_HOURS;
+  if (person.containsKey("loanHours")) {
+    if (!value.is<int>()) return false;
+    hours = value.as<int>();
+  }
+  return validLoanHours(hours);
+}
 void encode(JsonDocument& d){
  d["version"]=1; JsonArray ps=d["people"].to<JsonArray>();
- for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;}
+ for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanHours"]=p.loanHours;}
  JsonArray is=d["items"].to<JsonArray>();
  for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;}
  JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;}
@@ -129,7 +138,8 @@ bool load(){
  Model next;
  for(JsonObject o:d["people"].as<JsonArray>()){
   String uid=o["uid"].as<String>(), name=o["name"].as<String>();int quota=o["quota"]|0;
-  if(!validUid(uid)||!validText(name)||!next.addPerson({uid.c_str(),name.c_str(),quota}))return false;
+  int hours;
+  if(!validUid(uid)||!validText(name)||!readLoanHours(o,hours)||!next.addPerson({uid.c_str(),name.c_str(),quota,hours}))return false;
  }
  for(JsonObject o:d["items"].as<JsonArray>()){
   String uid=o["uid"].as<String>(),name=o["name"].as<String>(),cat=o["category"].as<String>(),owner=o["borrower"].as<String>();int64_t due=o["due"].as<int64_t>();
@@ -285,7 +295,7 @@ void scan(const String& uid){
  if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
  if(activeUid.isEmpty()){announce("NO_USER");return;}
  Model before=model;auto priorEvents=events;
- std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow(),LOAN_DAYS);
+ std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
  if(result=="BORROWED"||result=="RETURNED"){
   int pi=model.person(activeUid.c_str()),ii=model.item(uid.c_str());
   if(events.size()>=20)events.erase(events.begin());
@@ -464,7 +474,11 @@ void serialCommand(const String& input){
  String name=d["name"].as<String>();
  if(!validText(name)){Serial.println("ERROR: name must be 1..48 UTF-8 bytes");return;}
  Model before=model;bool ok=false;
- if(cmd=="user")ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3});
+ if(cmd=="user"){
+  int hours;
+  if(!readLoanHours(d.as<JsonObjectConst>(),hours)){Serial.println("ERROR: loanHours must be an integer from 1 to 8760");return;}
+  ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3,hours});
+ }
  else {String cat=d["category"].as<String>();if(validText(cat))ok=model.addItem({uid.c_str(),name.c_str(),cat.c_str(),"",0});}
  if(!ok){Serial.println("ERROR: duplicate UID, invalid quota/category or capacity reached");return;}
  if(!save()){model=before;announce("SAVE_FAILED");return;}
@@ -612,6 +626,15 @@ void savePixelCount() {
   }
   sendCardEditResult(200, "燈條顆數已儲存，請按 EN／RESET 使設定生效。");
 }
+bool readDecimal(const String& text, size_t maxDigits, int64_t& value) {
+  if (text.isEmpty() || text.length() > maxDigits) return false;
+  value = 0;
+  for (char c : text) {
+    if (c < '0' || c > '9') return false;
+    value = value * 10 + (c - '0');
+  }
+  return true;
+}
 void manageRegisteredCard() {
   if (!authorizeAdminWrite()) return;
   String uid = server.arg("uid");
@@ -678,26 +701,44 @@ void manageRegisteredCard() {
         return;
       }
     } else {
-      model.items[itemIndex].name = name.c_str();
-      model.items[itemIndex].category = category.c_str();
+      auto& item = model.items[itemIndex];
+      if (server.hasArg("due")) {
+        if (item.borrower.empty() || server.arg("borrower") != item.borrower.c_str() ||
+            server.arg("previousDue") != String(static_cast<long long>(item.due))) {
+          sendCardEditResult(409, "借用狀態已變更，請重新選擇物品後再修改。");
+          return;
+        }
+        int64_t due;
+        if (!readDecimal(server.arg("due"), 10, due) || due < 1704067200 || due > 4102444800LL) {
+          sendCardEditResult(400, "請選擇有效的應還日期和時間。");
+          return;
+        }
+        item.due = due;
+      }
+      item.name = name.c_str();
+      item.category = category.c_str();
     }
   } else {
-    const String quotaText = server.arg("quota");
-    bool digits = quotaText.length() > 0 && quotaText.length() <= 2;
-    for (char c : quotaText) digits = digits && isDigit(c);
-    const int quota = quotaText.toInt();
-    if (!digits || quota < 1 || quota > 20) {
+    int64_t quota;
+    if (!readDecimal(server.arg("quota"), 2, quota) || quota < 1 || quota > 20) {
       sendCardEditResult(400, "借用額度須為 1～20 的整數。");
       return;
     }
+    int64_t loanHours = adding ? DEFAULT_LOAN_HOURS : model.people[personIndex].loanHours;
+    if (server.hasArg("loanHours") && (!readDecimal(server.arg("loanHours"), 4, loanHours) ||
+        !validLoanHours(static_cast<int>(loanHours)))) {
+      sendCardEditResult(400, "借用期限須為 1～8760 小時的整數。");
+      return;
+    }
     if (adding) {
-      if (!model.addPerson({uid.c_str(), name.c_str(), quota})) {
+      if (!model.addPerson({uid.c_str(), name.c_str(), static_cast<int>(quota), static_cast<int>(loanHours)})) {
         sendCardEditResult(409, "使用者卡已達 20 張上限。");
         return;
       }
     } else {
       model.people[personIndex].name = name.c_str();
       model.people[personIndex].quota = quota;
+      model.people[personIndex].loanHours = loanHours;
     }
   }
   if (!save()) {

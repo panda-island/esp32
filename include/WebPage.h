@@ -240,6 +240,14 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
       <label>名稱<input id="admin-name" required maxlength="48"></label>
       <label id="admin-category-row">物品分類<input id="admin-category" maxlength="48"></label>
       <label id="admin-quota-row" hidden>使用者借用額度<input id="admin-quota" type="number" min="1" max="20" step="1"></label>
+      <label id="admin-loan-hours-row" hidden>借用期限（小時）
+        <input id="admin-loan-hours" type="number" min="1" max="8760" step="1" aria-describedby="admin-loan-hours-help">
+        <small id="admin-loan-hours-help">下次借出起生效，24 小時為 1 天。</small>
+      </label>
+      <label id="admin-due-row" hidden>本次應還時間
+        <input id="admin-due" type="datetime-local" aria-describedby="admin-due-help">
+        <small id="admin-due-help">使用目前手機或電腦的時區。</small>
+      </label>
       <div class="admin-actions">
         <button type="submit" id="admin-save" disabled>儲存修改</button>
         <button type="button" id="admin-delete" class="danger-button" disabled>刪除卡片</button>
@@ -485,6 +493,14 @@ async function command(button) {
 $('search').addEventListener('input', renderInventory);
 let adminTaps = 0, lastAdminTap = 0;
 let newCardUid = '', captureWaiting = false;
+let dueEdit = null;
+
+function localDateTime(timestamp) {
+  if (!timestamp) return '';
+  const date = new Date(timestamp * 1000);
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
 
 function fillCardList(selected = '') {
   const select = $('admin-card');
@@ -501,10 +517,15 @@ function showCardFields(reset = true) {
   const adding = Boolean(newCardUid);
   const showCategory = adding ? $('admin-kind').value === 'item' : Boolean(item);
   const showQuota = adding ? !showCategory : Boolean(person);
+  const showDue = !adding && Boolean(item?.borrower);
   if (reset) {
     $('admin-name').value = (item || person)?.name || '';
     $('admin-category').value = item?.category || '';
     $('admin-quota').value = person?.quota ?? (adding ? 3 : '');
+    $('admin-loan-hours').value = person?.loanHours ?? 168;
+    const currentDue = localDateTime(item?.due);
+    $('admin-due').value = currentDue;
+    dueEdit = showDue ? { value: currentDue, borrower: item.borrower, previousDue: item.due } : null;
   }
   $('admin-uid-row').hidden = !adding;
   $('admin-kind-row').hidden = !adding;
@@ -515,6 +536,11 @@ function showCardFields(reset = true) {
   $('admin-quota-row').hidden = !showQuota;
   $('admin-quota').disabled = !showQuota;
   $('admin-quota').required = showQuota;
+  $('admin-loan-hours-row').hidden = !showQuota;
+  $('admin-loan-hours').disabled = !showQuota;
+  $('admin-loan-hours').required = showQuota;
+  $('admin-due-row').hidden = !showDue;
+  $('admin-due').disabled = !showDue;
   setText('admin-save', adding ? '新增卡片' : '儲存修改');
   controls();
 }
@@ -626,6 +652,17 @@ $('card-form').addEventListener('submit', event => {
     action: newCardUid ? 'add' : 'edit', uid, kind: $('admin-kind').value,
     name: $('admin-name').value, category: $('admin-category').value, quota: $('admin-quota').value,
   };
+  if (!$('admin-loan-hours').disabled) fields.loanHours = $('admin-loan-hours').value;
+  if (!$('admin-due').disabled && dueEdit && $('admin-due').value !== dueEdit.value) {
+    const due = new Date($('admin-due').value).getTime() / 1000;
+    if (!Number.isSafeInteger(due) || due < 1704067200 || due > 4102444800) {
+      setText('admin-feedback', '請選擇有效的應還日期和時間。');
+      return;
+    }
+    fields.due = due;
+    fields.borrower = dueEdit.borrower;
+    fields.previousDue = dueEdit.previousDue;
+  }
   adminPost('/api/admin/card', fields, 'admin-feedback', refreshed => {
     newCardUid = '';
     fillCardList(refreshed ? uid : '');
