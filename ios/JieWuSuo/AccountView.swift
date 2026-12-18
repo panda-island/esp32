@@ -53,6 +53,13 @@ struct AccountView: View {
                         }
                     }
                 }
+                if let url = ConnectionDefaults.privacyPolicyURL {
+                    Section("關於借物所") {
+                        Link(destination: url) {
+                            Label("隱私政策", systemImage: "hand.raised")
+                        }
+                    }
+                }
             }
             .navigationTitle("我的借用")
             .refreshable { await store.refresh() }

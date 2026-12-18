@@ -1,4 +1,5 @@
 import { sendDueNotifications } from "./push.mjs";
+import privacyPolicy from "./privacy.html";
 
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
@@ -242,6 +243,15 @@ export default {
     },
     async fetch(request, env) {
         const url = new URL(request.url);
+        if (url.pathname === "/privacy" && (request.method === "GET" || request.method === "HEAD")) {
+            return new Response(request.method === "HEAD" ? null : privacyPolicy, { headers: {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "public, max-age=300",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer"
+            } });
+        }
         const [, device, action] = url.search ? [] : (url.pathname.match(routePattern) ?? []);
         const { DB, RFID_DEVICE_ID, RFID_READ_TOKEN, RFID_WRITE_TOKEN } = env;
         if (url.pathname === "/health" && request.method === "GET") return respond(200, { ok: true });
