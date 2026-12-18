@@ -5,17 +5,17 @@ import Observation
 @Observable
 final class LendingStore {
     let connection = ConnectionDefaults.server
-    private(set) var snapshot: Snapshot?
+    var snapshot: Snapshot?
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
-    private(set) var profile: LoanProfile?
-    private(set) var isBound = false
+    var profile: LoanProfile?
+    var isBound = false
     private(set) var pairing: CardPairing?
     private(set) var pairingReady = false
     private(set) var isUnbinding = false
     private(set) var accountError: String?
-    private(set) var remindersAllowed = false
-    private(set) var hasAccess = false
+    var remindersAllowed = false
+    var hasAccess = false
 
     private let client = SnapshotClient()
     private let reminders = LoanReminders()
