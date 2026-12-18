@@ -29,7 +29,7 @@ struct JieWuSuoApp: App {
                     AccountView(store: store)
                 }
             }
-            .tint(.blue)
+            .tint(LendingPalette.accent)
             #if APP_STORE_SCREENSHOTS && targetEnvironment(simulator)
             .task {
                 let arguments = ProcessInfo.processInfo.arguments

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OperationSection: View {
     let store: LendingStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         LendingSection(title: "借還操作") {
@@ -14,8 +15,8 @@ struct OperationSection: View {
                 let state = store.boxOperation
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let deadline = state?.sessionUntil ?? .distantPast
-                    if state?.online == true && deadline > context.date {
-                        countdown(seconds: max(1, Int(ceil(deadline.timeIntervalSince(context.date)))), mode: state?.mode)
+                    if let state, state.online && deadline > context.date {
+                        countdown(seconds: max(1, Int(ceil(deadline.timeIntervalSince(context.date)))), state: state)
                     } else {
                         modeCard(state: state)
                     }
@@ -90,21 +91,21 @@ struct OperationSection: View {
         return "正在讀取借還箱狀態。"
     }
 
-    private func countdown(seconds: Int, mode: BorrowMode?) -> some View {
+    private func countdown(seconds: Int, state: BoxOperation) -> some View {
         LendingCard {
             VStack(spacing: 16) {
                 VStack(spacing: 4) {
                     Text("請刷物品卡").font(.title2.bold())
-                    Text(mode.map { "身分已確認 · \($0.title)" } ?? "身分已確認")
+                    Text("身分已確認 · \(state.mode.title)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 ZStack {
-                    Circle().strokeBorder(Color.accentColor.opacity(0.14), lineWidth: 7)
+                    Circle().strokeBorder(LendingPalette.accent.opacity(0.14), lineWidth: 7)
                         .accessibilityHidden(true)
                     Circle()
                         .trim(from: 0, to: min(1, Double(seconds) / 30))
-                        .stroke(Color.accentColor.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                        .stroke(LendingPalette.accent.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .padding(3.5)
                         .accessibilityHidden(true)
@@ -113,20 +114,34 @@ struct OperationSection: View {
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(.tint)
                             .accessibilityHidden(true)
-                        Text("\(seconds) 秒")
-                            .font(.largeTitle.bold())
-                            .monospacedDigit()
-                            .foregroundStyle(.tint)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            countdownValue(seconds)
+                        }
                     }
                     .padding(16)
-                    .accessibilityLabel("刷卡剩餘 \(seconds) 秒")
                 }
                 .frame(width: 150, height: 150)
                 .glassEffect(.regular, in: Circle())
+                if dynamicTypeSize.isAccessibilitySize {
+                    countdownValue(seconds)
+                }
+                if state.status != "IDENTIFIED" {
+                    Text(state.guidance)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
         }
+    }
+
+    private func countdownValue(_ seconds: Int) -> some View {
+        Text("\(seconds) 秒")
+            .font(.largeTitle.bold())
+            .monospacedDigit()
+            .foregroundStyle(.tint)
+            .accessibilityLabel("刷卡剩餘 \(seconds) 秒")
     }
 }

@@ -1,5 +1,9 @@
 import SwiftUI
 
+enum LendingPalette {
+    static let accent = Color("LendingAccent")
+}
+
 struct LendingBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -97,7 +101,7 @@ struct LendingCard<Content: View>: View {
 
 struct LendingIcon: View {
     let symbol: String
-    var tint: Color = .accentColor
+    var tint: Color = LendingPalette.accent
 
     var body: some View {
         Image(systemName: symbol)

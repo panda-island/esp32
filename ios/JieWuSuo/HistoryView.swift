@@ -16,11 +16,11 @@ struct HistoryView: View {
                                 let borrowed = event.action == .borrowed
                                 HStack(alignment: .top, spacing: 12) {
                                     LendingIcon(symbol: borrowed ? "arrow.up.right" : "arrow.down.left",
-                                                tint: borrowed ? .accentColor : .teal)
+                                                tint: borrowed ? LendingPalette.accent : .teal)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(borrowed ? "借出" : "歸還")
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(borrowed ? Color.accentColor : Color.teal)
+                                            .foregroundStyle(.primary)
                                         Text(event.item).font(.headline)
                                         Text(event.user).foregroundStyle(.secondary)
                                         if let date = event.at {

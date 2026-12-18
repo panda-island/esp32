@@ -21,7 +21,7 @@ struct LoanItemRow: View {
                             Label(countdown(remaining), systemImage: remaining > 0 ? "clock" : "exclamationmark.circle")
                                 .font(.headline)
                                 .monospacedDigit()
-                                .foregroundStyle(remaining > 0 ? Color.accentColor : Color.red)
+                                .foregroundStyle(remaining > 0 ? LendingPalette.accent : Color.primary)
                         }
                     }
                     Text("應還時間 \(due.formatted(date: .abbreviated, time: .shortened))")
