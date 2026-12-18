@@ -6,19 +6,19 @@ udid="$(python3 - "$RUNNER_TEMP/iphone-simulators.json" "$SIM_MODEL" <<'PY'
 import json, sys
 runtimes = json.load(open(sys.argv[1]))["devices"]
 for runtime in sorted(runtimes):
-    if not runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-26"):
+    if not runtime.startswith("com.apple.CoreSimulator.SimRuntime.iOS-27"):
         continue
     for device in runtimes[runtime]:
         if device["name"] == sys.argv[2] and device.get("isAvailable"):
             print(device["udid"])
             sys.exit()
-raise SystemExit("Required iOS 26 simulator unavailable: " + sys.argv[2])
+raise SystemExit("Required iOS 27 simulator unavailable: " + sys.argv[2])
 PY
 )"
 echo "Selected $SIM_MODEL ($udid)"
 xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo -configuration Debug \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/screenshot-build" \
-  CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=26.0 SWIFT_ACTIVE_COMPILATION_CONDITIONS=APP_STORE_SCREENSHOTS build -quiet
+  CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS=APP_STORE_SCREENSHOTS build -quiet
 echo "Simulator build finished. Booting $SIM_MODEL"
 xcrun simctl boot "$udid"
 xcrun simctl bootstatus "$udid" -b
