@@ -61,15 +61,22 @@ profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$profiles"
 cp "$work/app.mobileprovision" "$profiles/$profile_id.mobileprovision"
 
+# TestFlight runs 1 and 2 used version 1.0. Start the next release at 1.0.1.
+version="1.0.$((GITHUB_RUN_NUMBER - 2))"
+build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+echo "TestFlight version $version (build $build)"
 xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$work/JieWuSuo.xcarchive" \
   DEVELOPMENT_TEAM="$team" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" \
   PROVISIONING_PROFILE_SPECIFIER="$profile_id" CODE_SIGN_ENTITLEMENTS=TestFlight.entitlements \
-  SWIFT_ACTIVE_COMPILATION_CONDITIONS=RFID_REMOTE_PUSH CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" archive
+  SWIFT_ACTIVE_COMPILATION_CONDITIONS=RFID_REMOTE_PUSH MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" archive
 xcodebuild -exportArchive -archivePath "$work/JieWuSuo.xcarchive" -exportPath "$work/export" \
   -exportOptionsPlist "$work/export.plist"
 app="$work/JieWuSuo.xcarchive/Products/Applications/JieWuSuo.app"
 test -f "$app/PrivateConnection.plist"
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$version"
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
+test "$(plutil -extract ITSAppUsesNonExemptEncryption raw -expect bool "$app/Info.plist")" = false
 codesign -d --entitlements :- "$app" > "$work/signed-entitlements.plist"
 test "$(plutil -extract aps-environment raw "$work/signed-entitlements.plist")" = production
 if [[ "${UPLOAD_TO_APP_STORE:-true}" != true ]]; then
