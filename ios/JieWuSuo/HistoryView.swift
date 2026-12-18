@@ -5,35 +5,40 @@ struct HistoryView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                SyncStatusView(store: store)
+            LendingPage(title: "借還紀錄") {
                 if let snapshot = store.displaySnapshot {
-                    Section("最近 20 筆") {
+                    LendingSection(title: "最近 20 筆") {
                         if snapshot.events.isEmpty {
-                            ContentUnavailableView("目前沒有紀錄", systemImage: "clock")
+                            LendingCard { Label("目前沒有紀錄", systemImage: "clock") }
                         }
                         ForEach(snapshot.events) { event in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label(event.action == .borrowed ? "借出" : "歸還",
-                                      systemImage: event.action == .borrowed ? "arrow.up.right" : "arrow.down.left")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.tint)
-                                Text(event.item).font(.headline)
-                                Text(event.user).foregroundStyle(.secondary)
-                                if let date = event.at {
-                                    Text(date, format: .dateTime.month().day().hour().minute())
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text("裝置當時未校時").foregroundStyle(.secondary)
+                            LendingCard {
+                                let borrowed = event.action == .borrowed
+                                HStack(alignment: .top, spacing: 12) {
+                                    LendingIcon(symbol: borrowed ? "arrow.up.right" : "arrow.down.left",
+                                                tint: borrowed ? .accentColor : .teal)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(borrowed ? "借出" : "歸還")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(borrowed ? Color.accentColor : Color.teal)
+                                        Text(event.item).font(.headline)
+                                        Text(event.user).foregroundStyle(.secondary)
+                                        if let date = event.at {
+                                            Text(date, format: .dateTime.month().day().hour().minute())
+                                                .foregroundStyle(.secondary)
+                                        } else {
+                                            Text("裝置當時未校時").foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
+                                .padding(.vertical, 3)
+                                .accessibilityElement(children: .combine)
                             }
-                            .padding(.vertical, 4)
-                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
+                SyncStatusView(store: store)
             }
-            .navigationTitle("借還紀錄")
             .refreshable { await store.refresh() }
         }
     }

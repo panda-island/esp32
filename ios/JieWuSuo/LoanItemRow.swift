@@ -8,22 +8,25 @@ struct LoanItemRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(item.name).font(.headline)
             Text(item.category).foregroundStyle(.secondary)
-            if let borrower = item.borrower {
+            if let borrower = item.borrower, !showCountdown {
                 Label(item.isOverdue ? "已逾期 · \(borrower)" : "借用中 · \(borrower)",
                       systemImage: item.isOverdue ? "exclamationmark.circle" : "person.crop.circle")
                     .foregroundStyle(item.isOverdue ? Color.red : Color.secondary)
+            }
+            if item.isBorrowed {
                 if let due = item.due {
-                    Text("應還時間 \(due.formatted(date: .abbreviated, time: .shortened))")
-                        .foregroundStyle(.secondary)
                     if showCountdown {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let remaining = max(0, Int(ceil(due.timeIntervalSince(context.date))))
                             Label(countdown(remaining), systemImage: remaining > 0 ? "clock" : "exclamationmark.circle")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.headline)
                                 .monospacedDigit()
                                 .foregroundStyle(remaining > 0 ? Color.accentColor : Color.red)
                         }
                     }
+                    Text("應還時間 \(due.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 } else if showCountdown {
                     Text("尚無應還時間").foregroundStyle(.secondary)
                 }

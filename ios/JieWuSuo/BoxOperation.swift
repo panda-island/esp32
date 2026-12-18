@@ -34,7 +34,7 @@ struct BoxOperation: Decodable {
         case "WRONG_OWNER", "NOT_BORROWED": return "這張物品卡無法用於這筆歸還。"
         case "UNAVAILABLE": return "這個物品目前借用中。"
         case "UNKNOWN_CARD", "UNKNOWN_ITEM": return "這張卡尚未登錄，請確認卡片。"
-        case "PAIRING_NEEDS_USER_CARD", "PAIRING_CARD_SENT": return "請依照「我的借用」的提示完成綁定。"
+        case "PAIRING_NEEDS_USER_CARD", "PAIRING_CARD_SENT": return "請依照「我的帳號」的提示完成綁定。"
         case "READER_UNAVAILABLE": return "借還箱目前讀不到感應器，請聯絡管理員。"
         case "LOCK_ERROR", "STORAGE_ERROR", "SAVE_FAILED": return "借還箱發生錯誤，請聯絡管理員。"
         case "IDENTIFIED": return "請到借還箱確認刷卡狀態。"

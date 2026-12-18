@@ -7,21 +7,29 @@ struct JieWuSuoApp: App {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = LendingStore()
+    @State private var selection: Screen = .inventory
+
+    private enum Screen {
+        case inventory, loans, history, account
+    }
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                Tab("庫存", systemImage: "shippingbox") {
+            TabView(selection: $selection) {
+                Tab("借物所", systemImage: "shippingbox", value: Screen.inventory) {
                     InventoryView(store: store)
                 }
-                Tab("借還紀錄", systemImage: "clock.arrow.circlepath") {
+                Tab("我的借用", systemImage: "clock.arrow.circlepath", value: Screen.loans) {
+                    MyLoansView(store: store) { selection = .account }
+                }
+                Tab("借還紀錄", systemImage: "doc.text", value: Screen.history) {
                     HistoryView(store: store)
                 }
-                Tab("我的借用", systemImage: "person.crop.circle") {
+                Tab("我的帳號", systemImage: "person.crop.circle", value: Screen.account) {
                     AccountView(store: store)
                 }
             }
-            .tint(Color(red: 0.10, green: 0.51, blue: 0.40))
+            .tint(.blue)
             .task(id: scenePhase) {
                 if scenePhase == .active { await store.activate() }
             }

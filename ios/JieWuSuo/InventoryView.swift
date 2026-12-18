@@ -14,6 +14,15 @@ struct InventoryView: View {
 
         var id: Self { self }
 
+        var icon: String {
+            switch self {
+            case .all: "shippingbox"
+            case .available: "checkmark.circle"
+            case .borrowed: "clock"
+            case .overdue: "exclamationmark.circle"
+            }
+        }
+
         func includes(_ item: LoanItem) -> Bool {
             switch self {
             case .all: true
@@ -26,13 +35,33 @@ struct InventoryView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                SyncStatusView(store: store)
+            LendingPage(title: "借物所") {
                 OperationSection(store: store)
                 if let snapshot = store.displaySnapshot {
-                    Section("庫存總覽") {
-                        ForEach(Filter.allCases.filter { $0 != .all }) { status in
-                            LabeledContent(status.rawValue, value: snapshot.items.filter(status.includes).count.formatted())
+                    LendingSection(title: "庫存總覽") {
+                        LendingCard {
+                            VStack(spacing: 0) {
+                                ForEach(Filter.allCases.dropFirst()) { status in
+                                    if status != .available { Divider() }
+                                    Button {
+                                        filter = filter == status ? .all : status
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            LendingIcon(symbol: status.icon)
+                                            Text(status.rawValue).foregroundStyle(.primary)
+                                            Spacer()
+                                            Text(snapshot.items.filter(status.includes).count.formatted())
+                                                .monospacedDigit()
+                                                .foregroundStyle(.secondary)
+                                            Image(systemName: filter == status ? "checkmark" : "chevron.right")
+                                                .font(.footnote.weight(.semibold))
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .buttonStyle(LendingActionStyle())
+                                    .accessibilityAddTraits(filter == status ? .isSelected : [])
+                                }
+                            }
                         }
                     }
                     let items = snapshot.items.filter { item in
@@ -40,21 +69,29 @@ struct InventoryView: View {
                             item.name.localizedStandardContains(searchText) ||
                             item.category.localizedStandardContains(searchText))
                     }
-                    Section("物品") {
-                        Picker("篩選", selection: $filter) {
-                            ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                    LendingSection(title: "物品") {
+                        LendingCard {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Picker("篩選", selection: $filter) {
+                                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                                .frame(minHeight: 44, alignment: .leading)
+                                if items.isEmpty {
+                                    Text("沒有符合條件的物品").foregroundStyle(.secondary)
+                                }
+                            }
                         }
-                        if items.isEmpty {
-                            Text("沒有符合條件的物品").foregroundStyle(.secondary)
-                        }
-                        ForEach(items) { item in
-                            LoanItemRow(item: item)
+                        LazyVStack(spacing: 8) {
+                            ForEach(items) { item in
+                                LendingCard { LoanItemRow(item: item) }
+                            }
                         }
                     }
                 }
+                SyncStatusView(store: store)
             }
             .searchable(text: $searchText, prompt: "搜尋名稱或類別")
-            .navigationTitle("借物所")
             .refreshable {
                 async let operation: Void = store.refreshOperation()
                 await store.refresh()
