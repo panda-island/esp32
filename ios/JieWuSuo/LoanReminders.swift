@@ -2,11 +2,23 @@ import Foundation
 import UserNotifications
 
 @MainActor
-final class LoanReminders {
+final class LoanReminders: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private let prefix = "loan-due-"
     private let scheduledKey = "scheduled-loan-reminders"
     private var revision = 0
+
+    override init() {
+        super.init()
+        center.delegate = self
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
 
     func requestPermission() async throws -> Bool {
         try await center.requestAuthorization(options: [.alert, .sound])

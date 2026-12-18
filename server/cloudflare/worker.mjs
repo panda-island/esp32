@@ -163,19 +163,25 @@ async function handlePairing(request, env, device, action) {
                 return row ? respond(201, row) : respond(409, { error: "pairing_busy" });
             }
             if (method === "GET") {
+                const pending = await prepare(
+                    "SELECT subject, armed FROM pairing WHERE device = ? AND id = ? AND proof = ? AND expires > ?",
+                    device, id, digest, now
+                ).first();
+                if (!pending) {
+                    const user = await prepare("SELECT name FROM bindings WHERE device = ? AND proof = ?", device, digest).first();
+                    return user ? respond(200, user) : respond(410, { error: "pairing_expired" });
+                }
+                if (!pending.subject) return respond(202, { ready: Boolean(pending.armed) });
                 const result = await DB.batch([
                     prepare(`INSERT INTO bindings(device, proof, subject, name)
                              SELECT device, proof, subject, name FROM pairing
                              WHERE device = ? AND id = ? AND proof = ? AND expires > ? AND subject IS NOT NULL
                              ON CONFLICT(device, proof) DO NOTHING`, device, id, digest, now),
                     prepare("SELECT name FROM bindings WHERE device = ? AND proof = ?", device, digest),
-                    prepare("DELETE FROM pairing WHERE device = ? AND id = ? AND proof = ? AND subject IS NOT NULL", device, id, digest),
-                    prepare("SELECT armed FROM pairing WHERE device = ? AND id = ? AND proof = ? AND expires > ?", device, id, digest, now)
+                    prepare("DELETE FROM pairing WHERE device = ? AND id = ? AND proof = ? AND subject IS NOT NULL", device, id, digest)
                 ]);
                 const user = result[1].results[0];
-                return user ? respond(200, user)
-                    : result[3].results.length ? respond(202, { ready: Boolean(result[3].results[0].armed) })
-                        : respond(410, { error: "pairing_expired" });
+                return user ? respond(200, user) : respond(410, { error: "pairing_expired" });
             }
             if (method === "DELETE") {
                 await DB.batch([
