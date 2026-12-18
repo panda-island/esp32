@@ -88,6 +88,8 @@ button:active:enabled { filter: brightness(.85); }
 .admin .danger-button { background: var(--danger); }
 .admin .quiet-button { background: var(--soft); color: var(--accent); border-color: #829b8d; }
 .admin output { min-height: 1.6em; font-variant-numeric: tabular-nums; }
+.wifi-settings { margin-block: 16px; }
+.wifi-settings form { margin-block: 12px; }
 .summary-panel { display: flex; flex-direction: column; }
 .summary {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -155,6 +157,21 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
 <main class="wrap">
   <h1>智慧物品借還箱</h1>
   <p class="sub">選擇借出或歸還，先刷使用者卡，再刷物品卡。</p>
+  <details class="panel admin wifi-settings" id="wifi-settings">
+    <summary>設定借還箱 Wi-Fi</summary>
+    <p id="wifi-status" class="sub" role="status">正在讀取 Wi-Fi 狀態…</p>
+    <div class="admin-actions">
+      <button type="button" id="wifi-scan">掃描附近 Wi-Fi</button>
+    </div>
+    <form id="wifi-form">
+      <label id="wifi-results-row" hidden>附近的 Wi-Fi<select id="wifi-results"><option value="">選擇網路</option></select></label>
+      <label>2.4 GHz Wi-Fi 名稱<input id="wifi-ssid" required maxlength="32" spellcheck="false" autocapitalize="none" autocomplete="off"></label>
+      <label>Wi-Fi 密碼<input id="wifi-password" type="password" maxlength="63" autocomplete="new-password"></label>
+      <p class="sub">找不到網路時可直接輸入名稱。開放網路的密碼可留空。</p>
+      <button type="submit" id="wifi-join">連線並儲存</button>
+    </form>
+    <p id="wifi-feedback" class="sub" role="status"></p>
+  </details>
   <div class="overview">
     <section class="panel operation" aria-labelledby="operation-title">
       <h2 id="operation-title" class="operation-title">借還操作</h2>
@@ -266,6 +283,9 @@ const formatter = new Intl.DateTimeFormat('zh-TW', {
 const time = epoch => formatter.format(new Date(epoch * 1000));
 let data = null, online = false, pending = false, reading = null, lastView = '';
 let sessionDeadline = 0;
+const autoClockIntervalMs = 30 * 60 * 1000;
+const autoClockRetryMs = 60 * 1000;
+let nextAutoClockAt = 0, lastClockOk = null;
 function updateCountdown() {
   const timer = $('countdown');
   timer.hidden = !online || sessionDeadline === 0;
@@ -366,7 +386,7 @@ function render(d) {
   $('msg').dataset.tone = warnings.has(d.status) ? 'warning' : '';
   setText('session', '目前模式：' + (d.returning ? '歸還' : '借出') + ' · 使用者：' + (d.activeName || '尚未辨識'));
   setText('hardware', '讀卡器：' + (d.readerOk ? '已偵測' : '未偵測') +
-    ' · 時間：' + (d.clockOk ? '已同步' : '未同步') +
+    ' · 時間：' + (d.clockOk ? '已同步' : '等待校時') +
     ' · 解鎖輸出：' + (d.relayEnabled ? (d.unlockOutput ? '開啟' : '關閉') : '未啟用'));
   setText('last-uid', '最後讀到的 UID：' + (d.lastUid || '—'));
   for (const button of buttons) {
@@ -381,13 +401,13 @@ async function request(path, options) {
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
     const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
-    if (path.startsWith('/api/admin/')) {
+    if (path.startsWith('/api/admin/') || path.startsWith('/api/wifi/')) {
       const message = await response.text();
       if (!response.ok) throw Error(message || ('HTTP ' + response.status));
       return message;
     }
     if (!response.ok) throw Error('HTTP ' + response.status);
-    return path === '/api/state' ? await response.json() : undefined;
+    return path === '/api/state' || path === '/api/wifi' ? await response.json() : undefined;
   } finally {
     clearTimeout(timeout);
   }
@@ -406,23 +426,49 @@ async function refresh() {
     return false;
   }
 }
+async function refreshAndSyncClock() {
+  if (!await refresh()) return;
+  const now = performance.now();
+  if (lastClockOk && !data.clockOk) nextAutoClockAt = now;
+  lastClockOk = data.clockOk;
+  if (pending || data.sessionRemainingMs > 0 || data.unlockOutput ||
+      data.captureRemainingMs > 0 || now < nextAutoClockAt) return;
+  try {
+    await sendClock(true);
+    lastClockOk = true;
+    nextAutoClockAt = performance.now() + autoClockIntervalMs;
+  } catch {
+    nextAutoClockAt = performance.now() + autoClockRetryMs;
+  }
+}
+function sendClock(automatic) {
+  const body = 'epoch=' + Math.floor(Date.now() / 1000) + (automatic ? '&automatic=1' : '');
+  return request(paths.clock, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'RFID'},
+    body,
+  });
+}
 async function poll() {
   if (pending || reading) return;
-  reading = refresh();
+  reading = refreshAndSyncClock();
   try { await reading; } finally { reading = null; }
 }
 async function command(button) {
   if (pending || !online) return;
   const cmd = button.dataset.command;
-  const body = cmd === 'clock' ? 'epoch=' + Math.floor(Date.now() / 1000) :
-    cmd === 'cancel' ? '' : 'value=' + cmd;
+  const body = cmd === 'cancel' ? '' : 'value=' + cmd;
   pending = true;
   controls();
   feedback('處理中…');
   try {
     if (reading) await reading;
     if (!online) throw Error('offline');
-    await request(paths[cmd], {
+    if (cmd === 'clock') {
+      await sendClock(false);
+      lastClockOk = true;
+      nextAutoClockAt = performance.now() + autoClockIntervalMs;
+    } else await request(paths[cmd], {
       method:'POST',
       headers:{'Content-Type':'application/x-www-form-urlencoded', 'X-Requested-With':'RFID'},
       body,
@@ -594,9 +640,84 @@ $('admin-delete').addEventListener('click', () => {
     showCardFields();
   });
 });
+let wifiBusy = false, wifiReading = false, wifiConnecting = false, wifiScanning = false;
+let wifiResultsKey = '', wifiGeneration = 0, routerConnected = false;
+function wifiControls() {
+  $('wifi-scan').disabled = wifiBusy || wifiConnecting || wifiScanning;
+  $('wifi-join').disabled = wifiBusy || wifiConnecting || wifiScanning;
+}
+async function refreshWiFi() {
+  if (!$('wifi-settings').open || wifiReading || wifiBusy) return;
+  wifiReading = true;
+  const generation = wifiGeneration;
+  try {
+    const state = await request('/api/wifi');
+    if (generation !== wifiGeneration) return;
+    const scanFinished = wifiScanning && !state.scanning;
+    wifiConnecting = state.connecting;
+    wifiScanning = state.scanning;
+    routerConnected = state.connected;
+    const message = state.scanning ? '正在掃描附近 Wi-Fi…' : state.message;
+    setText('wifi-status', state.ssid && (state.connected || state.connecting) ?
+      message + '（' + state.ssid + '）' : message);
+    const key = JSON.stringify(state.networks);
+    if (key !== wifiResultsKey) {
+      wifiResultsKey = key;
+      $('wifi-results').replaceChildren(new Option('選擇網路', ''));
+      for (const ssid of state.networks) $('wifi-results').add(new Option(ssid, ssid));
+    }
+    $('wifi-results-row').hidden = state.networks.length === 0;
+    if (scanFinished && !state.networks.length) {
+      setText('wifi-feedback', '沒有掃描結果，可以直接輸入 Wi-Fi 名稱。');
+    }
+  } catch {
+    if (generation === wifiGeneration) {
+      setText('wifi-status', routerConnected ? '已連上路由器。若設定熱點已關閉，手機可切回平常使用的 Wi-Fi。' :
+        '設定頁暫時連不上，請確認手機仍連著借還箱熱點。');
+    }
+  } finally {
+    wifiReading = false;
+    wifiControls();
+  }
+}
+async function postWiFi(path, fields) {
+  if (wifiBusy || wifiConnecting || wifiScanning) return;
+  wifiBusy = true;
+  ++wifiGeneration;
+  wifiControls();
+  try {
+    const message = await request(path, {
+      method:'POST', headers:{'X-Requested-With':'RFID'}, body:new URLSearchParams(fields),
+    });
+    if (path.endsWith('/connect')) {
+      $('wifi-password').value = '';
+      wifiConnecting = true;
+      routerConnected = false;
+    } else {
+      wifiScanning = true;
+    }
+    setText('wifi-status', message);
+    setText('wifi-feedback', '');
+  } catch (error) {
+    setText('wifi-feedback', error.message || '設定未送出，請再試。');
+  } finally {
+    wifiBusy = false;
+    wifiControls();
+  }
+}
+$('wifi-settings').addEventListener('toggle', refreshWiFi);
+$('wifi-scan').addEventListener('click', () => postWiFi('/api/wifi/scan', {}));
+$('wifi-results').addEventListener('change', () => {
+  if ($('wifi-results').value) $('wifi-ssid').value = $('wifi-results').value;
+});
+$('wifi-form').addEventListener('submit', event => {
+  event.preventDefault();
+  postWiFi('/api/wifi/connect', {ssid:$('wifi-ssid').value, password:$('wifi-password').value});
+});
 for (const button of buttons) button.addEventListener('click', () => command(button));
 poll();
 setInterval(poll, 1500);
+setInterval(refreshWiFi, 1700);
 setInterval(updateCountdown, 200);
 </script>
 </body>

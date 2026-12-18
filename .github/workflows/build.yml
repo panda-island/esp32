@@ -15,6 +15,8 @@ jobs:
         run: g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/model_test.cpp -o /tmp/model-test && /tmp/model-test
       - name: Test GitHub Pages dashboard
         run: node test/dashboard_test.cjs
+      - name: Test Python cloud API
+        run: python -m unittest discover -s test -p 'test_cloud_api.py'
       - name: Check Arduino export
         run: python tools/export_arduino.py --check
       - name: Compile phone display firmware
@@ -39,3 +41,7 @@ jobs:
           arduino-cli lib install "MFRC522@1.4.12" "ArduinoJson@7.2.1" "Adafruit NeoPixel@1.15.2"
       - name: Compile ready-to-open Arduino sketch
         run: arduino-cli compile --fqbn esp32:esp32:nodemcu-32s arduino/RfidLending
+      - name: Compile Arduino sketch with cloud sync enabled
+        run: |
+          cp docs/CloudSecrets.example.h arduino/RfidLending/CloudSecrets.h
+          arduino-cli compile --fqbn esp32:esp32:nodemcu-32s arduino/RfidLending

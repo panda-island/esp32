@@ -16,8 +16,8 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-          xcodebuild -project ios/JieWuSuo.xcodeproj -target JieWuSuo \
-            -configuration Release -sdk iphoneos \
+          xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo \
+            -configuration Release -destination 'generic/platform=iOS' \
             "CONFIGURATION_BUILD_DIR=$RUNNER_TEMP/iphone-build" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO build
@@ -26,6 +26,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/package/Payload" dist
           APP="$RUNNER_TEMP/iphone-build/JieWuSuo.app"
           plutil -lint "$APP/Info.plist"
+          test "$(plutil -extract CFBundleDisplayName raw "$APP/Info.plist")" = "借物所"
+          test "$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")" = 27.0
           test "$(lipo -archs "$APP/JieWuSuo")" = arm64
           test -f "$APP/Assets.car"
           ditto "$APP" "$RUNNER_TEMP/package/Payload/JieWuSuo.app"

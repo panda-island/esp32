@@ -1,0 +1,34 @@
+# 借物所 iPhone App
+
+## 安裝
+
+1. 在 GitHub 開啟 [iPhone sideload IPA](https://github.com/panda-island/esp32/actions/workflows/iphone.yml)。
+2. 選擇成功的執行紀錄，從 Artifacts 下載 `JieWuSuo-unsigned-IPA`，解壓出 `JieWuSuo-unsigned.ipa`。
+3. 使用你的側載工具簽名並安裝，系統需要 iOS 27.0 以上。第一次開啟會顯示示範庫存和借還紀錄。
+
+App 在前景每 15 秒更新一次，也可以下拉更新。實際借還仍在裝置旁刷卡。啟用雲端同步時，ESP32 連上路由器後也會保留本機熱點，方便切換借出／歸還和管理卡片。App 顯示裝置最後同步時間。伺服器儲存最近一次庫存與最多 20 筆借還紀錄，斷網期間 ESP32 仍可在本機操作，恢復連線後傳送當時的庫存和紀錄。
+
+## Python API
+
+`server/rfid_api.py` 使用 Python 標準函式庫和獨立的 SQLite 檔案。vProxy 主程序從 `/home/container/main.py` 啟動時，請給借還箱獨立的程序和監聽位址。下方 `127.0.0.1:8765` 適合同一容器內的 HTTPS 反向代理。現有網站已在使用的公開服務埠應保留給原服務。
+
+| 環境變數 | 值 |
+|---|---|
+| `RFID_DEVICE_ID` | 預設 `borrow-box-01` |
+| `RFID_READ_TOKEN` | App 讀取金鑰 |
+| `RFID_WRITE_TOKEN` | ESP32 寫入金鑰 |
+| `RFID_BIND` | 預設 `127.0.0.1` |
+| `RFID_PORT` | 預設 `8765` |
+| `RFID_DB` | 預設是程式目錄下的 `rfid.sqlite3`，正式環境可設為持久化資料夾中的專用檔案 |
+
+在部署環境設定兩組獨立的金鑰，可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 分別產生。啟動命令為 `python server/rfid_api.py`。讓專用 HTTPS 網域轉發到該程序，確認 `GET /health` 回傳 `{"ok":true}`。讀寫使用 `/api/v1/devices/{id}/snapshot`。反代需保留 `Authorization` 並允許 GET、PUT。
+
+## 連接 ESP32 與 App
+
+1. 複製 [CloudSecrets.example.h](CloudSecrets.example.h) 到 `arduino/RfidLending/CloudSecrets.h`。填入 HTTPS 的 snapshot 完整網址、裝置寫入金鑰，以及能驗證該伺服器憑證的根 CA PEM。使用 PlatformIO 時放在 `include/CloudSecrets.h`。這兩個位置都已列入 Git 忽略規則。
+2. 用 Arduino IDE 開啟 `arduino/RfidLending/RfidLending.ino` 並燒錄。手機連 `RFID-Lending` 設定熱點，在 [借還箱設定頁](http://192.168.4.1) 選擇可上網的 2.4 GHz Wi-Fi。ESP32 初次上傳成功時，序列埠會印出 `CLOUD_SYNC: 204`。
+3. 在 iPhone App 的設定輸入 HTTPS 網址（保留服務的基底路徑即可）、同一裝置 ID 和讀取金鑰。App 將讀取金鑰放入 iPhone 鑰匙圈。
+
+## 日後上傳 TestFlight
+
+從 Xcode 開啟 `ios/JieWuSuo.xcodeproj`，使用共用 Scheme `JieWuSuo` 建立封存。在 Apple Developer 註冊 App 的 Bundle ID `tw.pandaisland.jiewusuo`（或在首次發佈前換成你的 ID），選擇自己的簽名隊伍，並在 App Store Connect 建立相同 ID 的 App，再用 Xcode Organizer 上傳已簽名的封存。日後每次上傳須遞增 build number。[Apple 上傳版本說明](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)

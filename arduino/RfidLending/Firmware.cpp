@@ -13,14 +13,39 @@
 #include "Config.h"
 #include "Model.h"
 #include "WebPage.h"
+#include "CloudSync.h"
 #if ENABLE_OLED
 #include <U8g2lib.h>
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0,U8X8_PIN_NONE,22,21);
 #endif
 #include <MFRC522.h>
 MFRC522 reader(RFID_SS,RFID_RST);
-WebServer server(80);
+const IPAddress setupIp(192, 168, 4, 1);
+WebServer server(setupIp, 80);
 Preferences prefs;
+Preferences networkPrefs;
+struct WiFiCredentials {
+  char ssid[33];
+  char password[64];
+};
+WiFiCredentials savedNetwork{}, trialNetwork{};
+enum class WiFiPhase { Setup, Queued, Joining, Connected };
+WiFiPhase wifiPhase = WiFiPhase::Setup;
+constexpr uint32_t WIFI_CONNECT_MS = 15000;
+constexpr uint32_t WIFI_AP_GRACE_MS = 45000;
+constexpr uint32_t WIFI_RETRY_MS = 60000;
+bool networkPrefsOk = false;
+bool setupApOn = false;
+bool closeSetupAp = false;
+bool saveTrialNetwork = false;
+bool cloudEnabled = false;
+bool cloudDirty = true;
+uint32_t cloudQueuedAt = 0;
+constexpr uint32_t CLOUD_REFRESH_MS = 300000;
+constexpr uint32_t CLOUD_QUEUE_RETRY_MS = 1000;
+uint32_t wifiPhaseAt = 0;
+uint32_t apRetryAt = 0;
+const char* wifiMessage = "請選擇借還箱要連線的 2.4 GHz Wi-Fi。";
 Model model;
 struct Event { std::string action,user,item; int64_t at; uint32_t uptime; };
 std::vector<Event> events;
@@ -29,7 +54,11 @@ bool returning=false, readerOk=false, storageOk=false;
 bool relayConfigured = false;
 bool relayActiveLow = false;
 std::atomic<bool> relayOn{false};
-std::atomic<bool> readerRecoveryRequested{false};
+std::atomic<bool> relayReleased{false};
+bool readerRecoveryPending = false;
+bool recoveringAfterRelease = false;
+uint32_t readerRecoveryAt = 0;
+constexpr uint32_t READER_SETTLE_MS = 150;
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t lastScanAt=0;
@@ -77,7 +106,22 @@ void encode(JsonDocument& d){
  for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;}
  JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;}
 }
-bool save(){if(!storageOk)return false;JsonDocument d;encode(d);String s;serializeJson(d,s);return !d.overflowed() && prefs.putString("state",s)==s.length();}
+bool save(){
+ if(!storageOk)return false;
+ JsonDocument d;encode(d);String s;
+ if(d.overflowed() || serializeJson(d,s)!=measureJson(d) || prefs.putString("state",s)!=s.length())return false;
+ cloudDirty=true;
+ return true;
+}
+void updateCloud(){
+ if(!cloudEnabled || !storageOk || wifiPhase!=WiFiPhase::Connected || !epochNow())return;
+ const uint32_t now=millis();
+ const uint32_t elapsed=now-cloudQueuedAt;
+ if(elapsed<CLOUD_QUEUE_RETRY_MS || (!cloudDirty && elapsed<CLOUD_REFRESH_MS))return;
+ cloudQueuedAt=now;
+ JsonDocument d;encode(d);String payload;
+ if(!d.overflowed() && serializeJson(d,payload)==measureJson(d) && CloudSync::enqueue(std::move(payload)))cloudDirty=false;
+}
 bool load(){
  if(!prefs.isKey("state"))return true;
  String s=prefs.getString("state","");JsonDocument d;
@@ -183,7 +227,12 @@ void beepOnce(){
 // The timer callback runs independently of the web/reader loop.
 void lockTimeout(void*) {
   setLockOutput(false);
-  readerRecoveryRequested.store(true);
+  relayReleased.store(true);
+}
+void scheduleReaderRecovery(bool afterRelease) {
+  readerRecoveryPending = true;
+  recoveringAfterRelease = afterRelease;
+  readerRecoveryAt = millis();
 }
 bool unlockDoor(){
  if(!relayConfigured)return true; // allow bench demonstration without a lock
@@ -191,6 +240,7 @@ bool unlockDoor(){
  if(relayOn.load())return true; // never extend an existing unlock window
  setLockOutput(true);
  if(esp_timer_start_once(lockTimer,uint64_t(RELAY_MS)*1000)!=ESP_OK){setLockOutput(false);return false;}
+ scheduleReaderRecovery(false);
  return true;
 }
 void cancel(const String& msg){activeUid="";announce(msg);}
@@ -254,25 +304,121 @@ void resetReader() {
   initializeReader();
   Serial.println(readerOk ? "RFID_RESET_OK" : "RFID_RESET_FAILED");
 }
-bool recoverReaderAfterUnlock() {
-  constexpr uint32_t settleMs = 150;
-  static bool pending = false;
-  static uint32_t requestedAt = 0;
-  const uint32_t now = millis();
-  if (readerRecoveryRequested.exchange(false)) {
-    requestedAt = now;
-    pending = true;
-  }
-  if (pending && uint32_t(now - requestedAt) >= settleMs) {
-    pending = false;
-    Serial.println("RFID_AUTO_RESET: relay released");
+bool recoverReaderAfterRelaySwitch() {
+  if (relayReleased.exchange(false)) scheduleReaderRecovery(true);
+  if (!readerRecoveryPending) return false;
+  if (uint32_t(millis() - readerRecoveryAt) >= READER_SETTLE_MS) {
+    readerRecoveryPending = false;
+    Serial.println(recoveringAfterRelease ? "RFID_AUTO_RESET: relay released"
+                                         : "RFID_AUTO_RESET: relay energized");
     resetReader();
+    // Resetting the reader wakes up a card still in its field. Keep it debounced.
+    if (!lastScanUid.isEmpty()) lastScanAt = millis();
+    return relayReleased.load();
   }
-  return pending;
+  return true;
+}
+void startSetupAp() {
+  closeSetupAp = false;
+  if (setupApOn) return;
+  apRetryAt = millis();
+  if (!WiFi.softAP(AP_SSID, AP_PASSWORD)) {
+    Serial.println("ERROR: AP start failed");
+    return;
+  }
+  if (!WiFi.softAPConfig(setupIp, setupIp, IPAddress(255, 255, 255, 0))) {
+    WiFi.softAPdisconnect(true);
+    Serial.println("ERROR: AP address setup failed");
+    return;
+  }
+  setupApOn = true;
+  server.begin();
+  Serial.println("WIFI_SETUP: http://" + setupIp.toString());
+}
+void queueWiFiJoin(const WiFiCredentials& network, bool saveOnSuccess) {
+  trialNetwork = network;
+  saveTrialNetwork = saveOnSuccess;
+  wifiPhase = WiFiPhase::Queued;
+  wifiMessage = "正在嘗試連線，請稍候。";
+}
+void updateWiFi() {
+  const uint32_t now = millis();
+  if (wifiPhase == WiFiPhase::Queued) {
+    WiFi.scanDelete();
+    WiFi.setMinSecurity(trialNetwork.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN);
+    WiFi.begin(trialNetwork.ssid, trialNetwork.password);
+    wifiPhaseAt = millis();
+    wifiPhase = WiFiPhase::Joining;
+    return;
+  }
+  if (wifiPhase == WiFiPhase::Joining) {
+    if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0) &&
+        WiFi.SSID() == trialNetwork.ssid) {
+      if (WiFi.localIP() == setupIp) {
+        WiFi.disconnect(false, false);
+        trialNetwork = {};
+        wifiPhase = WiFiPhase::Setup;
+        wifiPhaseAt = now;
+        wifiMessage = "路由器分配的 IP 與設定頁相同，請選其他 Wi-Fi。";
+        startSetupAp();
+        return;
+      }
+      const bool saved = !saveTrialNetwork ||
+          networkPrefs.putBytes("wifi", &trialNetwork, sizeof(trialNetwork)) == sizeof(trialNetwork);
+      if (saved) {
+        savedNetwork = trialNetwork;
+        trialNetwork = {};
+        wifiPhase = WiFiPhase::Connected;
+        wifiPhaseAt = now;
+        closeSetupAp = setupApOn && !cloudEnabled;
+        wifiMessage = cloudEnabled ? "Wi-Fi 已連線並儲存。本機熱點仍可操作借還箱。"
+                                   : "Wi-Fi 已連線並儲存。設定熱點稍後會關閉。";
+        configTime(0, 0, "time.google.com", "pool.ntp.org");
+        cloudDirty = true;
+        Serial.println("WIFI_CONNECTED: " + WiFi.localIP().toString());
+        return;
+      }
+      wifiMessage = "已連上 Wi-Fi，但無法儲存設定。請再試一次。";
+    } else {
+      if (now - wifiPhaseAt < WIFI_CONNECT_MS) return;
+      wifiMessage = "Wi-Fi 連線失敗。請確認網路名稱、密碼和 2.4 GHz 訊號後再試。";
+    }
+    WiFi.disconnect(false, false);
+    trialNetwork = {};
+    wifiPhase = WiFiPhase::Setup;
+    wifiPhaseAt = now;
+    startSetupAp();
+    return;
+  }
+  if (wifiPhase == WiFiPhase::Connected) {
+    if (WiFi.status() != WL_CONNECTED) {
+      queueWiFiJoin(savedNetwork, false);
+    } else if (cloudEnabled && !setupApOn && now - apRetryAt >= 5000) {
+      // Borrow/return mode and card registration still use the password-protected hotspot.
+      startSetupAp();
+    } else if (closeSetupAp && now - wifiPhaseAt >= WIFI_AP_GRACE_MS) {
+      server.stop();
+      WiFi.softAPdisconnect(true);
+      setupApOn = false;
+      closeSetupAp = false;
+    }
+    return;
+  }
+  if (!setupApOn && now - apRetryAt >= 5000) startSetupAp();
+  // Leave the hotspot on while a phone is using the setup page.
+  if (savedNetwork.ssid[0] && now - wifiPhaseAt >= WIFI_RETRY_MS &&
+      WiFi.softAPgetStationNum() == 0 && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
+    queueWiFiJoin(savedNetwork, false);
+  }
 }
 void serialCommand(const String& input){
  JsonDocument d;if(deserializeJson(d,input)){Serial.println("ERROR: JSON required; see README");return;}
  String cmd=d["cmd"].as<String>();
+ if(cmd=="wifi_setup"){
+   startSetupAp();
+   wifiMessage = "可以選擇要切換的 Wi-Fi。";
+   return;
+ }
  if(cmd=="rfid_reset"){resetReader();lastScanUid="";return;}
  if(cmd=="status"){JsonDocument out;encode(out);serializeJson(out,Serial);Serial.println();return;}
  if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}return;}
@@ -346,6 +492,76 @@ bool authorizeAdminWrite() {
     return false;
   }
   return true;
+}
+bool authorizeWiFiSetup(bool write) {
+  const String host = setupIp.toString();
+  const String origin = server.header("Origin");
+  if (!setupApOn || server.hostHeader() != host ||
+      (write ? origin != "http://" + host || server.header("X-Requested-With") != "RFID"
+             : !origin.isEmpty() && origin != "http://" + host)) {
+    sendCardEditResult(403, "請連上借還箱的設定熱點後操作。");
+    return false;
+  }
+  return true;
+}
+bool wifiJoining() {
+  return wifiPhase == WiFiPhase::Queued || wifiPhase == WiFiPhase::Joining;
+}
+void sendWiFiStatus() {
+  if (!authorizeWiFiSetup(false)) return;
+  JsonDocument d;
+  d["message"] = wifiMessage;
+  d["connecting"] = wifiJoining();
+  d["connected"] = wifiPhase == WiFiPhase::Connected;
+  d["ssid"] = wifiJoining() ? trialNetwork.ssid : savedNetwork.ssid;
+  const int16_t scan = WiFi.scanComplete();
+  d["scanning"] = scan == WIFI_SCAN_RUNNING;
+  d["scanReady"] = scan >= 0;
+  JsonArray networks = d["networks"].to<JsonArray>();
+  if (!wifiJoining() && scan > 0) {
+    for (int16_t i = 0; i < scan && networks.size() < 24; ++i) {
+      const String ssid = WiFi.SSID(i);
+      if (ssid.isEmpty()) continue;
+      bool duplicate = false;
+      for (JsonVariant entry : networks) if (entry.as<String>() == ssid) duplicate = true;
+      if (!duplicate) networks.add(ssid);
+    }
+  }
+  String json;
+  serializeJson(d, json);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json; charset=utf-8", json);
+}
+void handleWiFiScan() {
+  if (!authorizeWiFiSetup(true)) return;
+  if (wifiJoining()) { sendCardEditResult(409, "請等這次 Wi-Fi 連線完成。"); return; }
+  if (closeSetupAp) wifiPhaseAt = millis();
+  if (WiFi.scanNetworks(true) == WIFI_SCAN_FAILED) {
+    sendCardEditResult(503, "無法掃描 Wi-Fi，可以直接填寫網路名稱。");
+    return;
+  }
+  sendCardEditResult(202, "正在掃描附近的 2.4 GHz Wi-Fi。");
+}
+void handleWiFiJoin() {
+  if (!authorizeWiFiSetup(true)) return;
+  if (!networkPrefsOk) { sendCardEditResult(503, "無法開啟 Wi-Fi 設定儲存空間。"); return; }
+  if (wifiJoining() || WiFi.scanComplete() == WIFI_SCAN_RUNNING) {
+    sendCardEditResult(409, "請等目前的掃描或連線完成。");
+    return;
+  }
+  const String ssid = server.arg("ssid");
+  const String password = server.arg("password");
+  if (ssid.length() < 1 || ssid.length() > 32 ||
+      (password.length() != 0 && (password.length() < 8 || password.length() > 63))) {
+    sendCardEditResult(400, "網路名稱最多 32 個位元組，密碼需為 8～63 個字元。開放網路可留空。");
+    return;
+  }
+  WiFiCredentials network{};
+  ssid.toCharArray(network.ssid, sizeof(network.ssid));
+  password.toCharArray(network.password, sizeof(network.password));
+  closeSetupAp = false;
+  queueWiFiJoin(network, true);
+  sendCardEditResult(202, wifiMessage);
 }
 void handleCardCapture() {
   if (!authorizeAdminWrite()) return;
@@ -536,23 +752,40 @@ void setup(){
 #if ENABLE_OLED
  oled.setI2CAddress(OLED_ADDRESS<<1);oled.begin();
 #endif
- WiFi.mode(WIFI_AP);if(!WiFi.softAP(AP_SSID,AP_PASSWORD))Serial.println("ERROR: AP start failed");
- Serial.print("Open http://");Serial.println(WiFi.softAPIP());
  const char* headers[]={"X-Requested-With","Origin"};server.collectHeaders(headers,2);
  server.on("/",HTTP_GET,[]{server.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
+ server.on("/api/wifi", HTTP_GET, sendWiFiStatus);
+ server.on("/api/wifi/scan", HTTP_POST, handleWiFiScan);
+ server.on("/api/wifi/connect", HTTP_POST, handleWiFiJoin);
  server.on("/api/admin/card", HTTP_POST, manageRegisteredCard);
  server.on("/api/admin/capture", HTTP_POST, handleCardCapture);
  server.on("/api/admin/strip", HTTP_POST, savePixelCount);
  server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";d["sessionRemainingMs"]=sessionRemainingMs();d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
  server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
- server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;settimeofday(&tv,nullptr);announce("CLOCK_SET");server.send(200,"text/plain","OK");});
+ server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}const bool automatic=server.arg("automatic")=="1";if(automatic && (!activeUid.isEmpty() || relayOn.load() || captureRemainingMs())){server.send(409,"text/plain","Device busy");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;if(settimeofday(&tv,nullptr)!=0){server.send(500,"text/plain","Clock update failed");return;}if(!automatic)announce("CLOCK_SET");server.send(200,"text/plain","OK");});
  const char* apiPaths[]={"/api/state","/mode","/cancel","/clock"};
  for(const char* path:apiPaths)server.on(path,HTTP_OPTIONS,[]{if(allowBrowserOrigin())server.send(204,"text/plain","");});
- server.onNotFound([]{server.send(404,"text/plain","Not found");});server.begin();
+ server.onNotFound([]{server.send(404,"text/plain","Not found");});
+ networkPrefsOk = networkPrefs.begin("rfidnet", false);
+ cloudEnabled = CloudSync::begin();
+ WiFi.persistent(false);
+ WiFi.mode(WIFI_STA);
+ WiFi.setAutoReconnect(false);
+ WiFiCredentials storedNetwork{};
+ if (networkPrefsOk && networkPrefs.getBytesLength("wifi") == sizeof(storedNetwork) &&
+     networkPrefs.getBytes("wifi", &storedNetwork, sizeof(storedNetwork)) == sizeof(storedNetwork) &&
+     storedNetwork.ssid[0] && storedNetwork.ssid[32] == '\0' && storedNetwork.password[63] == '\0') {
+   savedNetwork = storedNetwork;
+   queueWiFiJoin(storedNetwork, false);
+ } else {
+   startSetupAp();
+ }
  Serial.println("Ready. Manage cards with newline-delimited JSON over USB.");
 }
 void loop(){
+ updateWiFi();
+ updateCloud();
  expireSession();
  updateStatusLeds();
  server.handleClient();
@@ -563,7 +796,7 @@ void loop(){
   else if(!discard){if(line.length()<1024)line+=c;else{discard=true;line="";Serial.println("ERROR: line too long");}}
  }
  if (captureArmed && !captureRemainingMs()) captureArmed = false;
- if(!recoverReaderAfterUnlock()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
+ if(!recoverReaderAfterRelaySwitch()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
   String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
   if(captureArmed||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
