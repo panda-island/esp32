@@ -1,0 +1,26 @@
+name: Capture App Store screenshots
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/lending-glass-preview]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['iPhone 17']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture the app on iOS Simulator
+        env:
+          SIM_MODEL: ${{ matrix.model }}
+        run: bash ios/capture-app-store.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: App Store - ${{ matrix.model }}
+          path: screenshots/*.png
+          if-no-files-found: error

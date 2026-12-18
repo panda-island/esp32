@@ -30,6 +30,15 @@ struct JieWuSuoApp: App {
                 }
             }
             .tint(.blue)
+            #if APP_STORE_SCREENSHOTS && targetEnvironment(simulator)
+            .task {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("--capture-02-My-Loans") { selection = .loans }
+                if arguments.contains("--capture-03-History") { selection = .history }
+                if arguments.contains("--capture-05-Account") { selection = .account }
+                store.loadScreenshotData()
+            }
+            #else
             .task(id: scenePhase) {
                 if scenePhase == .active { await store.activate() }
             }
@@ -44,6 +53,7 @@ struct JieWuSuoApp: App {
                     }
                 }
             }
+            #endif
         }
     }
 }

@@ -35,6 +35,18 @@ final class LendingStore {
 
     var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
 
+    #if APP_STORE_SCREENSHOTS && targetEnvironment(simulator)
+    func loadScreenshotData(snapshot: Snapshot, profile: LoanProfile, operation: BoxOperation) {
+        self.snapshot = snapshot
+        self.profile = profile
+        boxOperation = operation
+        operationLoaded = true
+        hasAccess = true
+        isBound = true
+        remindersAllowed = true
+    }
+    #endif
+
     func activate() async {
         if let token = ConnectionDefaults.bundledReadToken() {
             try? ReadToken.save(token)

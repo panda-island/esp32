@@ -97,10 +97,12 @@ struct InventoryView: View {
                 await store.refresh()
                 await operation
             }
+            #if !APP_STORE_SCREENSHOTS
             .task(id: scenePhase == .active && store.hasAccess) {
                 guard scenePhase == .active, store.hasAccess else { return }
                 await store.monitorOperation()
             }
+            #endif
         }
     }
 }
