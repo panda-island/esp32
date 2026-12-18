@@ -1,5 +1,8 @@
 import { sendDueNotifications } from "./push.mjs";
 import privacyPolicy from "./privacy.html";
+import supportPage from "./support.html";
+
+const publicPages = new Map([["/privacy", privacyPolicy], ["/support", supportPage]]);
 
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
@@ -243,8 +246,9 @@ export default {
     },
     async fetch(request, env) {
         const url = new URL(request.url);
-        if (url.pathname === "/privacy" && (request.method === "GET" || request.method === "HEAD")) {
-            return new Response(request.method === "HEAD" ? null : privacyPolicy, { headers: {
+        const page = publicPages.get(url.pathname);
+        if (page && (request.method === "GET" || request.method === "HEAD")) {
+            return new Response(request.method === "HEAD" ? null : page, { headers: {
                 "Content-Type": "text/html; charset=utf-8",
                 "Cache-Control": "public, max-age=300",
                 "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
