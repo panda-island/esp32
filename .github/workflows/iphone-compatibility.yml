@@ -30,6 +30,19 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS Simulator' \
             "CONFIGURATION_BUILD_DIR=$RUNNER_TEMP/compat-build" CODE_SIGNING_ALLOWED=NO build
           xcrun simctl install "$SIM_ID" "$RUNNER_TEMP/compat-build/JieWuSuo.app"
-          xcrun simctl launch "$SIM_ID" tw.pandaisland.jiewusuo
-          sleep 6
-          xcrun simctl spawn "$SIM_ID" launchctl list | awk '$1 ~ /^[0-9]+$/ && /application.tw.pandaisland.jiewusuo/ {print; running=1} END {exit !running}'
+          launched="$(xcrun simctl launch "$SIM_ID" tw.pandaisland.jiewusuo)"
+          echo "$launched"
+          app_pid="${launched##*: }"
+          [[ "$app_pid" =~ ^[0-9]+$ ]]
+          sleep 8
+          if ! /bin/kill -0 "$app_pid"; then
+            echo "App exited after launch"
+            /bin/ls -lt ~/Library/Logs/DiagnosticReports | head -20
+            exit 1
+          fi
+          echo "App process still running after launch"
+          xcrun simctl io "$SIM_ID" screenshot "$RUNNER_TEMP/home.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Home on iOS ${{ matrix.runtime }}
+          path: ${{ runner.temp }}/home.png
