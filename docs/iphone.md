@@ -2,7 +2,7 @@
 
 ## 安裝
 
-從 [iPhone sideload IPA](https://github.com/panda-island/esp32/actions/workflows/iphone.yml) 可取得 GitHub 建置的示範版。連線專用版由本機在未簽名的 IPA 內加入 `PrivateConnection.plist`，包含 `read_token`。請保留該 IPA 供自己使用。使用側載工具簽名並安裝，系統需要 iOS 27.0 以上。
+從 [iPhone sideload IPA](https://github.com/panda-island/esp32/actions/workflows/iphone.yml) 可取得 GitHub 建置的示範版。連線專用版由本機在未簽名的 IPA 內加入 `PrivateConnection.plist`，包含 `read_token`。請保留該 IPA 供自己使用。使用側載工具簽名並安裝，系統需要 iOS 17.0 以上。
 
 App 在前景每 15 秒更新庫存與個人借用，也可以下拉更新。「庫存」頁面會同步借還箱的刷卡提示。使用正式 HTTPS API、完成綁定且借還箱已更新韌體並連線時，可在這裡切換借出或歸還模式，再到裝置旁依序刷使用者卡和物品卡。ESP32 斷網期間可在本機操作，恢復連線後會同步庫存與最近 20 筆紀錄。
 

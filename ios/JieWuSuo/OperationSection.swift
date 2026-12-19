@@ -2,7 +2,9 @@ import SwiftUI
 
 struct OperationSection: View {
     let store: LendingStore
+    let openAccount: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         LendingSection(title: "借還操作") {
@@ -13,13 +15,16 @@ struct OperationSection: View {
                 }
             } else {
                 let state = store.boxOperation
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let deadline = state?.sessionUntil ?? .distantPast
-                    if let state, state.online && deadline > context.date {
-                        countdown(seconds: max(1, Int(ceil(deadline.timeIntervalSince(context.date)))), state: state)
-                    } else {
-                        modeCard(state: state)
+                if let state, state.online, let deadline = state.sessionUntil, deadline > .now {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if deadline > context.date {
+                            countdown(seconds: max(1, Int(ceil(deadline.timeIntervalSince(context.date)))), state: state)
+                        } else {
+                            modeCard(state: state)
+                        }
                     }
+                } else {
+                    modeCard(state: state)
                 }
             }
         }
@@ -39,36 +44,22 @@ struct OperationSection: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Divider()
-                VStack(spacing: 0) {
-                    ForEach(BorrowMode.allCases) { mode in
-                        if mode != .borrow { Divider() }
-                        Button {
-                            Task { await store.selectMode(mode) }
-                        } label: {
-                            HStack(spacing: 10) {
-                                LendingIcon(symbol: mode.icon)
-                                Text(mode.title).foregroundStyle(.primary)
-                                Spacer()
-                                if state?.mode == mode {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.tint)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                        }
-                        .buttonStyle(LendingActionStyle())
-                        .disabled(!store.isBound || store.requestedMode != nil || state?.canChooseMode != true || state?.mode == mode)
-                        .accessibilityAddTraits(state?.mode == mode ? .isSelected : [])
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        ForEach(BorrowMode.allCases) { modeButton($0, state: state) }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        ForEach(BorrowMode.allCases) { modeButton($0, state: state) }
                     }
                 }
                 if let mode = store.requestedMode {
                     ProgressView("等待借還箱切換至\(mode.title)")
                         .font(.subheadline)
                 } else if !store.isBound {
-                    Text("到「我的帳號」綁定使用者卡，即可切換模式。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Button("前往綁定使用者卡", systemImage: "person.crop.circle.badge.plus", action: openAccount)
+                        .buttonStyle(LendingActionStyle())
+                        .font(.subheadline.weight(.semibold))
                 }
                 if let error = store.operationError {
                     Label(error, systemImage: "exclamationmark.circle")
@@ -77,6 +68,27 @@ struct OperationSection: View {
                 }
             }
         }
+    }
+
+    private func modeButton(_ mode: BorrowMode, state: BoxOperation?) -> some View {
+        let selected = state?.mode == mode
+        return Button {
+            Task { await store.selectMode(mode) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: selected ? "checkmark.circle.fill" : mode.icon)
+                    .accessibilityHidden(true)
+                Text(mode.title)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(selected ? LendingPalette.accent : Color.primary)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 46)
+        }
+        .buttonStyle(.plain)
+        .background(LendingPalette.accent.opacity(selected ? 0.15 : 0.06), in: RoundedRectangle(cornerRadius: 12))
+        .disabled(!store.isBound || store.requestedMode != nil || state?.canChooseMode != true || selected)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func guidance(for state: BoxOperation?) -> String {
@@ -100,28 +112,29 @@ struct OperationSection: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                ZStack {
-                    Circle().strokeBorder(LendingPalette.accent.opacity(0.14), lineWidth: 7)
-                        .accessibilityHidden(true)
-                    Circle()
-                        .trim(from: 0, to: min(1, Double(seconds) / 30))
-                        .stroke(LendingPalette.accent.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(3.5)
-                        .accessibilityHidden(true)
-                    VStack(spacing: 3) {
-                        Image(systemName: "wave.3.right")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.tint)
+                timerSurface {
+                    ZStack {
+                        Circle().strokeBorder(LendingPalette.accent.opacity(0.14), lineWidth: 7)
                             .accessibilityHidden(true)
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            countdownValue(seconds)
+                        Circle()
+                            .trim(from: 0, to: min(1, Double(seconds) / 30))
+                            .stroke(LendingPalette.accent.gradient, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .padding(3.5)
+                            .accessibilityHidden(true)
+                        VStack(spacing: 3) {
+                            Image(systemName: "wave.3.right")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .accessibilityHidden(true)
+                            if !dynamicTypeSize.isAccessibilitySize {
+                                countdownValue(seconds)
+                            }
                         }
+                        .padding(16)
                     }
-                    .padding(16)
+                    .frame(width: 150, height: 150)
                 }
-                .frame(width: 150, height: 150)
-                .glassEffect(.regular, in: Circle())
                 if dynamicTypeSize.isAccessibilitySize {
                     countdownValue(seconds)
                 }
@@ -134,6 +147,16 @@ struct OperationSection: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
+        }
+    }
+
+    @ViewBuilder private func timerSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 26, *), !reduceTransparency {
+            content().glassEffect(.regular, in: Circle())
+        } else if reduceTransparency {
+            content().background(LendingPalette.accent.opacity(0.09), in: Circle())
+        } else {
+            content().background(.thinMaterial, in: Circle())
         }
     }
 

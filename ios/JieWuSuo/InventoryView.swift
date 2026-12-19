@@ -2,7 +2,9 @@ import SwiftUI
 
 struct InventoryView: View {
     let store: LendingStore
+    let openAccount: () -> Void
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var searchText = ""
     @State private var filter: Filter = .all
 
@@ -36,31 +38,15 @@ struct InventoryView: View {
     var body: some View {
         NavigationStack {
             LendingPage(title: "借物所") {
-                OperationSection(store: store)
+                OperationSection(store: store, openAccount: openAccount)
                 if let snapshot = store.displaySnapshot {
                     LendingSection(title: "庫存總覽") {
                         LendingCard {
-                            VStack(spacing: 0) {
-                                ForEach(Filter.allCases.dropFirst()) { status in
-                                    if status != .available { Divider() }
-                                    Button {
-                                        filter = filter == status ? .all : status
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            LendingIcon(symbol: status.icon)
-                                            Text(status.rawValue).foregroundStyle(.primary)
-                                            Spacer()
-                                            Text(snapshot.items.filter(status.includes).count.formatted())
-                                                .monospacedDigit()
-                                                .foregroundStyle(.secondary)
-                                            Image(systemName: filter == status ? "checkmark" : "chevron.right")
-                                                .font(.footnote.weight(.semibold))
-                                                .accessibilityHidden(true)
-                                        }
-                                    }
-                                    .buttonStyle(LendingActionStyle())
-                                    .accessibilityAddTraits(filter == status ? .isSelected : [])
-                                }
+                            let layout = dynamicTypeSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(spacing: 8))
+                                : AnyLayout(HStackLayout(spacing: 8))
+                            layout {
+                                ForEach(Filter.allCases.dropFirst()) { metric($0, items: snapshot.items) }
                             }
                         }
                     }
@@ -72,11 +58,17 @@ struct InventoryView: View {
                     LendingSection(title: "物品") {
                         LendingCard {
                             VStack(alignment: .leading, spacing: 8) {
-                                Picker("篩選", selection: $filter) {
-                                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                                HStack {
+                                    Label("篩選", systemImage: "line.3.horizontal.decrease")
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 8)
+                                    Picker("物品狀態", selection: $filter) {
+                                        ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                    .frame(minHeight: 44)
                                 }
-                                .pickerStyle(.menu)
-                                .frame(minHeight: 44, alignment: .leading)
                                 if items.isEmpty {
                                     Text("沒有符合條件的物品").foregroundStyle(.secondary)
                                 }
@@ -102,5 +94,31 @@ struct InventoryView: View {
                 await store.monitorOperation()
             }
         }
+    }
+
+    private func metric(_ status: Filter, items: [LoanItem]) -> some View {
+        let count = items.filter(status.includes).count
+        let selected = filter == status
+        return Button {
+            filter = selected ? .all : status
+        } label: {
+            VStack(spacing: 3) {
+                Text(count.formatted())
+                    .font(.title2.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(selected ? LendingPalette.accent : Color.primary)
+                Text(status.rawValue)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(LendingPalette.accent.opacity(selected ? 0.15 : 0.04), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityLabel(status.rawValue)
+        .accessibilityValue("\(count) 件")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

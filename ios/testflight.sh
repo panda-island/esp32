@@ -76,6 +76,7 @@ app="$work/JieWuSuo.xcarchive/Products/Applications/JieWuSuo.app"
 test -f "$app/PrivateConnection.plist"
 test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$version"
 test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
+test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 17.0
 test "$(plutil -extract ITSAppUsesNonExemptEncryption raw -expect bool "$app/Info.plist")" = false
 codesign -d --entitlements :- "$app" > "$work/signed-entitlements.plist"
 test "$(plutil -extract aps-environment raw "$work/signed-entitlements.plist")" = production

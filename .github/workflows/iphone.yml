@@ -27,7 +27,7 @@ jobs:
           APP="$RUNNER_TEMP/iphone-build/JieWuSuo.app"
           plutil -lint "$APP/Info.plist"
           test "$(plutil -extract CFBundleDisplayName raw "$APP/Info.plist")" = "借物所"
-          test "$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")" = 27.0
+          test "$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")" = 17.0
           test "$(lipo -archs "$APP/JieWuSuo")" = arm64
           test -f "$APP/Assets.car"
           test ! -e "$APP/PrivateConnection.plist"

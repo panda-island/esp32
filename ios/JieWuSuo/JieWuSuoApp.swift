@@ -15,9 +15,30 @@ struct JieWuSuoApp: App {
 
     var body: some Scene {
         WindowGroup {
+            tabs
+                .tint(LendingPalette.accent)
+                .task(id: scenePhase) {
+                    if scenePhase == .active { await store.activate() }
+                }
+                .task(id: scenePhase == .active && store.hasAccess) {
+                    guard scenePhase == .active, store.hasAccess else { return }
+                    while !Task.isCancelled {
+                        await store.refresh()
+                        do {
+                            try await Task.sleep(for: .seconds(15))
+                        } catch {
+                            return
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if #available(iOS 18, *) {
             TabView(selection: $selection) {
                 Tab("借物所", systemImage: "shippingbox", value: Screen.inventory) {
-                    InventoryView(store: store)
+                    InventoryView(store: store) { selection = .account }
                 }
                 Tab("我的借用", systemImage: "clock.arrow.circlepath", value: Screen.loans) {
                     MyLoansView(store: store) { selection = .account }
@@ -29,20 +50,20 @@ struct JieWuSuoApp: App {
                     AccountView(store: store)
                 }
             }
-            .tint(LendingPalette.accent)
-            .task(id: scenePhase) {
-                if scenePhase == .active { await store.activate() }
-            }
-            .task(id: scenePhase == .active && store.hasAccess) {
-                guard scenePhase == .active, store.hasAccess else { return }
-                while !Task.isCancelled {
-                    await store.refresh()
-                    do {
-                        try await Task.sleep(for: .seconds(15))
-                    } catch {
-                        return
-                    }
-                }
+        } else {
+            TabView(selection: $selection) {
+                InventoryView(store: store) { selection = .account }
+                    .tabItem { Label("借物所", systemImage: "shippingbox") }
+                    .tag(Screen.inventory)
+                MyLoansView(store: store) { selection = .account }
+                    .tabItem { Label("我的借用", systemImage: "clock.arrow.circlepath") }
+                    .tag(Screen.loans)
+                HistoryView(store: store)
+                    .tabItem { Label("借還紀錄", systemImage: "doc.text") }
+                    .tag(Screen.history)
+                AccountView(store: store)
+                    .tabItem { Label("我的帳號", systemImage: "person.crop.circle") }
+                    .tag(Screen.account)
             }
         }
     }

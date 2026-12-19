@@ -16,6 +16,9 @@ struct MyLoansView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 if let remaining = profile.remainingQuota, let quota = profile.quota {
+                                    Text("剩餘可借")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
                                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                                         Text(remaining.formatted())
                                             .font(.largeTitle.bold())
@@ -23,8 +26,11 @@ struct MyLoansView: View {
                                             .foregroundStyle(.tint)
                                         Text("/ \(quota) 件").font(.headline)
                                     }
+                                    .accessibilityElement(children: .ignore)
                                     .accessibilityLabel("剩餘 \(remaining) 件，總額度 \(quota) 件")
-                                    Text("已借用 \(profile.items.count) 件")
+                                    ProgressView(value: Double(remaining), total: Double(max(1, quota)))
+                                        .accessibilityHidden(true)
+                                    Text("已借 \(profile.items.count) 件")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 } else {
