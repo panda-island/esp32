@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   launch:
-    runs-on: macos-15-arm64
+    runs-on: macos-15
     timeout-minutes: 12
     strategy:
       fail-fast: false
