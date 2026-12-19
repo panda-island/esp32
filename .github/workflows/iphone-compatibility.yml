@@ -1,0 +1,35 @@
+name: Verify app launches on older iOS
+on:
+  push:
+    branches: [codex/iphone-compatibility-check]
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: macos-15-arm64
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: ['18.6', '26.2']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and launch
+        env:
+          IOS_RUNTIME: ${{ matrix.runtime }}
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer
+          xcodebuild -version
+          SIM_ID="$(xcrun simctl list devices available -j | jq -r --arg os "com.apple.CoreSimulator.SimRuntime.iOS-${IOS_RUNTIME/./-}" '.devices[$os][] | select(.name == "iPhone 16") | .udid' | head -1)"
+          test -n "$SIM_ID"
+          echo "Testing iPhone 16 on iOS $IOS_RUNTIME ($SIM_ID)"
+          xcrun simctl boot "$SIM_ID"
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo -sdk iphonesimulator \
+            -configuration Release -destination 'generic/platform=iOS Simulator' \
+            "CONFIGURATION_BUILD_DIR=$RUNNER_TEMP/compat-build" CODE_SIGNING_ALLOWED=NO build
+          xcrun simctl install "$SIM_ID" "$RUNNER_TEMP/compat-build/JieWuSuo.app"
+          xcrun simctl launch "$SIM_ID" tw.pandaisland.jiewusuo
+          sleep 6
+          xcrun simctl spawn "$SIM_ID" launchctl list | awk '$1 ~ /^[0-9]+$/ && /application.tw.pandaisland.jiewusuo/ {print; running=1} END {exit !running}'
