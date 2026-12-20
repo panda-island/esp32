@@ -17,6 +17,11 @@ struct JieWuSuoApp: App {
         WindowGroup {
             tabs
                 .tint(LendingPalette.accent)
+                #if RFID_REMOTE_PUSH
+                .onReceive(NotificationCenter.default.publisher(for: PushRegistration.didRegister)) { _ in
+                    Task { await store.uploadPushRegistration() }
+                }
+                #endif
                 .task(id: scenePhase) {
                     if scenePhase == .active { await store.activate() }
                 }

@@ -21,6 +21,80 @@ async function providerToken(env, now) {
     return token;
 }
 
+function sendAlert(jwt, token, id, expires, alert) {
+    return fetch("https://api.push.apple.com/3/device/" + token, {
+        method: "POST",
+        headers: {
+            authorization: "bearer " + jwt,
+            "content-type": "application/json",
+            "apns-topic": topic,
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+            "apns-expiration": String(expires),
+            "apns-collapse-id": id
+        },
+        body: JSON.stringify({ aps: { alert, sound: "default" } }),
+        signal: AbortSignal.timeout(5000)
+    });
+}
+
+async function deliverAlert(env, jwt, row, id, expires, alert) {
+    try {
+        const response = await sendAlert(jwt, row.token, id, expires, alert);
+        if (response.ok) return true;
+        const { reason } = await response.json().catch(() => ({}));
+        if (response.status === 410 || reason === "BadDeviceToken") {
+            await env.DB.prepare("DELETE FROM push_devices WHERE device = ? AND proof = ? AND token = ?")
+                .bind(env.RFID_DEVICE_ID, row.proof, row.token).run();
+        }
+        console.warn("APNs rejected notification", response.status, reason ?? "unknown");
+    } catch {
+        console.warn("APNs unavailable; notification will be retried");
+    }
+    return false;
+}
+
+export async function sendActivityNotifications(env, { scheduled = false } = {}) {
+    if (!env.APNS_TEAM_ID || !env.APNS_KEY_ID || !env.APNS_PRIVATE_KEY) return;
+    const now = Math.floor(Date.now() / 1000);
+    const { DB: db, RFID_DEVICE_ID: device } = env;
+    if (scheduled) {
+        await db.batch([
+            db.prepare("DELETE FROM push_activity WHERE expires <= ?").bind(now),
+            db.prepare(`DELETE FROM push_activity_seen WHERE expires <= ?
+                AND NOT EXISTS (SELECT 1 FROM snapshots, json_each(snapshots.payload, '$.activityIDs')
+                    WHERE snapshots.device=push_activity_seen.device AND value=push_activity_seen.id)`).bind(now)
+        ]);
+    }
+    const { results: claimed } = await db.prepare(
+        `UPDATE push_activity SET retry_at = ?
+         WHERE id IN (SELECT a.id FROM push_activity a JOIN push_devices p USING(device, proof)
+                      WHERE a.device=? AND a.retry_at<=? AND a.expires>? ORDER BY a.retry_at, a.id LIMIT 12)
+         RETURNING id`
+    ).bind(now + 60, device, now, now).all();
+    if (!claimed.length) return;
+    const { results: pending } = await db.prepare(
+        `SELECT a.id, a.event_id, a.proof, a.action, a.item, a.expires, p.token
+         FROM push_activity a JOIN push_devices p USING(device, proof)
+         WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY a.id`
+    ).bind(JSON.stringify(claimed.map(row => row.id))).all();
+    if (!pending.length) return;
+    const jwt = await providerToken(env, now);
+    const delivered = await Promise.all(pending.map(async row => {
+        const borrowed = row.action === "BORROWED";
+        const sent = await deliverAlert(env, jwt, row, row.event_id, row.expires, {
+            title: borrowed ? "借出成功" : "歸還成功",
+            body: borrowed ? `你已借出「${row.item}」。` : `你已歸還「${row.item}」。`
+        });
+        return sent ? row.id : null;
+    }));
+    const complete = delivered.filter(id => id !== null);
+    if (complete.length) {
+        await db.prepare("DELETE FROM push_activity WHERE id IN (SELECT value FROM json_each(?))")
+            .bind(JSON.stringify(complete)).run();
+    }
+}
+
 export async function sendDueNotifications(env) {
     if (!env.APNS_TEAM_ID || !env.APNS_KEY_ID || !env.APNS_PRIVATE_KEY) return;
     const now = Math.floor(Date.now() / 1000);
@@ -47,32 +121,11 @@ export async function sendDueNotifications(env) {
     if (!pending.length) return;
     const jwt = await providerToken(env, now);
     for (const { row, item, id } of pending) {
-        try {
-            const response = await fetch("https://api.push.apple.com/3/device/" + row.token, {
-                method: "POST",
-                headers: {
-                    authorization: "bearer " + jwt,
-                    "content-type": "application/json",
-                    "apns-topic": topic,
-                    "apns-push-type": "alert",
-                    "apns-expiration": String(item.due),
-                    "apns-collapse-id": id
-                },
-                body: JSON.stringify({ aps: { alert: { title: "借用物品即將到期", body: `「${item.name}」將於一天內到期，請記得歸還。` }, sound: "default" } })
-            });
-            if (response.ok) {
-                await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?)").bind(id, item.due).run();
-            } else {
-                const { reason } = await response.json().catch(() => ({}));
-                if (response.status === 410 || reason === "BadDeviceToken") {
-                    await db.prepare("DELETE FROM push_devices WHERE device = ? AND proof = ? AND token = ?")
-                        .bind(env.RFID_DEVICE_ID, row.proof, row.token).run();
-                } else {
-                    console.warn("APNs rejected reminder", response.status, reason ?? "unknown");
-                }
-            }
-        } catch {
-            console.warn("APNs unavailable; reminder will be retried");
+        if (await deliverAlert(env, jwt, row, id, item.due, {
+            title: "借用物品即將到期", body: `「${item.name}」將於一天內到期，請記得歸還。`
+        })) {
+            await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?)")
+                .bind(id, item.due).run();
         }
     }
 }

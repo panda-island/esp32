@@ -102,14 +102,14 @@ struct AccountView: View {
                     }
                 }
                 if store.isBound {
-                    LendingSection(title: "到期通知") {
+                    LendingSection(title: "通知") {
                         LendingCard {
                             VStack(alignment: .leading, spacing: 8) {
                                 if store.remindersAllowed {
-                                    Label("已允許到期提醒", systemImage: "bell.badge")
+                                    Label("已允許通知", systemImage: "bell.badge")
                                         .font(.headline)
                                 } else {
-                                    Button("開啟到期通知", systemImage: "bell") {
+                                    Button("開啟通知", systemImage: "bell") {
                                         Task {
                                             if await store.enableReminders() == false,
                                                let url = URL(string: UIApplication.openNotificationSettingsURLString) {
@@ -120,7 +120,7 @@ struct AccountView: View {
                                     .buttonStyle(LendingActionStyle())
                                 }
                                 #if RFID_REMOTE_PUSH
-                                Text("借還箱同步後，會在到期前約一天推送提醒。")
+                                Text("借出或歸還成功後會收到通知，物品到期前約一天也會提醒。")
                                     .foregroundStyle(.secondary)
                                 #else
                                 Text("同步後，會在到期前一天提醒。距到期不足一天時，會在同步後提醒。")
@@ -147,7 +147,7 @@ struct AccountView: View {
                 Button("取消綁定", role: .destructive) { Task { await store.unbind() } }
                 Button("保留綁定", role: .cancel) {}
             } message: {
-                Text("這支 iPhone 會停止顯示你的借用物品及到期提醒。")
+                Text("這支 iPhone 會停止顯示你的借用物品，並停止接收通知。")
             }
         }
     }

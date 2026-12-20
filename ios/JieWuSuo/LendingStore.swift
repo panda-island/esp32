@@ -33,6 +33,23 @@ final class LendingStore {
     @ObservationIgnored private var modeRequestDeadline: ContinuousClock.Instant?
     #if RFID_REMOTE_PUSH
     private var uploadedPushToken: String?
+    @ObservationIgnored private var uploadingPushToken = false
+
+    func uploadPushRegistration() async {
+        guard let connection, isBound, remindersAllowed, !isUnbinding, !uploadingPushToken,
+              let token = PushRegistration.token, token != uploadedPushToken,
+              let proof = try? ReadToken.load(binding: true) else { return }
+        uploadingPushToken = true
+        defer { uploadingPushToken = false }
+        do {
+            try await client.registerPush(connection, proof: proof, deviceToken: token)
+            guard (try? ReadToken.load(binding: true)) == proof else { return }
+            uploadedPushToken = token
+            reminders.cancelScheduled()
+        } catch {
+            // A later profile refresh will retry without blocking the user's loan data.
+        }
+    }
     #endif
 
     var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
@@ -240,19 +257,15 @@ final class LendingStore {
     private func refreshProfile() async {
         guard let connection, isBound, !isUnbinding, !Task.isCancelled,
               let proof = try? ReadToken.load(binding: true) else { return }
+        #if RFID_REMOTE_PUSH
+        async let registering: Void = uploadPushRegistration()
+        #endif
         do {
             let latest = try await client.profile(connection, proof: proof)
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
             profile = latest
             accountError = nil
-            #if RFID_REMOTE_PUSH
-            if remindersAllowed, let token = PushRegistration.token, token != uploadedPushToken {
-                try await client.registerPush(connection, proof: proof, deviceToken: token)
-                guard (try? ReadToken.load(binding: true)) == proof else { return }
-                uploadedPushToken = token
-                reminders.cancel()
-            }
-            #else
+            #if !RFID_REMOTE_PUSH
             if let latest { try await reminders.update(for: latest.items) }
             #endif
         } catch {
@@ -262,5 +275,8 @@ final class LendingStore {
             }
             accountError = (error as? ConnectionError)?.errorDescription ?? "暫時無法更新我的借用與到期提醒。"
         }
+        #if RFID_REMOTE_PUSH
+        await registering
+        #endif
     }
 }

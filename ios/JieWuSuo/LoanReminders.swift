@@ -36,10 +36,14 @@ final class LoanReminders: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func cancel() {
+        cancelScheduled()
+        center.removeAllDeliveredNotifications()
+    }
+
+    func cancelScheduled() {
         revision += 1
         UserDefaults.standard.removeObject(forKey: scheduledKey)
         center.removeAllPendingNotificationRequests()
-        center.removeAllDeliveredNotifications()
     }
 
     func update(for items: [LoanItem]) async throws {

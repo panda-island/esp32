@@ -1,4 +1,4 @@
-import { sendDueNotifications } from "./push.mjs";
+import { sendActivityNotifications, sendDueNotifications } from "./push.mjs";
 import privacyPolicy from "./privacy.html";
 import supportPage from "./support.html";
 import { handleOperation } from "./operation.mjs";
@@ -105,11 +105,53 @@ async function publicSnapshot(payload, token) {
             borrower: people.get(borrower)?.name ?? null, borrowerID: subjects.get(borrower)?.id ?? null,
             due: timestamp(due) };
     }));
-    const events = limitedList(payload.events, 20).toReversed().map(({ action, user, item, at }, id) => {
+    const sourceEvents = limitedList(payload.events, 20);
+    const events = sourceEvents.toReversed().map(({ action, user, item, at }, id) => {
         if (action !== "BORROWED" && action !== "RETURNED") throw new Error("Invalid action");
         return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at) };
     });
-    return { syncedAt: Math.floor(Date.now() / 1000), items, events, people: Array.from(subjects.values()) };
+    const activity = payload.activityVersion === 1 ? sourceEvents.flatMap(event => {
+        const subject = subjects.get(event.userUid)?.id;
+        if (!subject || typeof event.eventId !== "string" || !/^[a-f0-9]{32}$/.test(event.eventId)) return [];
+        return [{ id: event.eventId, subject, action: event.action, item: event.item, at: timestamp(event.at) }];
+    }) : [];
+    const snapshot = { syncedAt: Math.floor(Date.now() / 1000), items, events, people: Array.from(subjects.values()) };
+    if (payload.activityVersion === 1) snapshot.activityIDs = activity.map(event => event.id);
+    return { snapshot, activity };
+}
+
+async function saveSnapshot(db, device, snapshot, activity) {
+    const save = db.prepare(
+        `INSERT INTO snapshots(device, payload) VALUES (?, ?)
+         ON CONFLICT(device) DO UPDATE SET payload = CASE
+            WHEN json_type(excluded.payload, '$.activityIDs') IS NULL AND json_type(snapshots.payload, '$.activityIDs') IS NOT NULL
+            THEN json_set(excluded.payload, '$.activityIDs', json_extract(snapshots.payload, '$.activityIDs'))
+            ELSE excluded.payload END`
+    ).bind(device, JSON.stringify(snapshot));
+    if (!activity.length) {
+        await save.run();
+        return false;
+    }
+    const events = JSON.stringify(activity);
+    const { syncedAt: now } = snapshot;
+    const results = await db.batch([
+        db.prepare(
+            `INSERT OR IGNORE INTO push_activity(device, event_id, proof, action, item, retry_at, expires)
+             SELECT b.device, e.value ->> '$.id', b.proof, e.value ->> '$.action',
+                    e.value ->> '$.item', ?, COALESCE(e.value ->> '$.at', ?) + 86400
+             FROM json_each(?) e JOIN bindings b ON b.device=? AND b.subject=e.value ->> '$.subject'
+             JOIN push_devices p USING (device, proof)
+             WHERE COALESCE(e.value ->> '$.at', ?) > ? - 86400
+               AND NOT EXISTS (SELECT 1 FROM push_activity_seen s WHERE s.device=b.device AND s.id=e.value ->> '$.id')
+             ORDER BY e.key`
+        ).bind(now, now, events, device, now, now),
+        db.prepare(
+            `INSERT OR IGNORE INTO push_activity_seen(device, id, expires)
+             SELECT ?, value ->> '$.id', ? FROM json_each(?)`
+        ).bind(device, now + 30 * 86400, events),
+        save
+    ]);
+    return results[0].meta.changes > 0;
 }
 
 async function handlePairing(request, env, device, action) {
@@ -275,9 +317,9 @@ async function handlePairing(request, env, device, action) {
 
 export default {
     async scheduled(_event, env) {
-        await sendDueNotifications(env);
+        await Promise.all([sendActivityNotifications(env, { scheduled: true }), sendDueNotifications(env)]);
     },
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const page = publicPages.get(url.pathname);
         if (page && (request.method === "GET" || request.method === "HEAD")) {
@@ -307,12 +349,12 @@ export default {
         if (!(await isAuthorized(request.headers.get("authorization"), token)) || device !== RFID_DEVICE_ID) {
             return respond(401, { error: "unauthorized" });
         }
-        let snapshot;
+        let update;
         if (!reading) {
             try {
                 const body = await readSnapshot(request);
                 if (body === undefined) return respond(413, { error: "payload_too_large" });
-                snapshot = await publicSnapshot(body, RFID_WRITE_TOKEN);
+                update = await publicSnapshot(body, RFID_WRITE_TOKEN);
             } catch {
                 return respond(400, { error: "invalid_snapshot" });
             }
@@ -321,13 +363,13 @@ export default {
             if (reading) {
                 const row = await DB.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(device).first();
                 if (!row) return respond(404, { error: "no_snapshot" });
-                const { people, ...snapshot } = JSON.parse(row.payload);
+                const { people, activityIDs, ...snapshot } = JSON.parse(row.payload);
                 snapshot.items = snapshot.items.map(({ borrowerID, ...item }) => item);
                 return respond(200, snapshot);
             }
-            await DB.prepare(
-                "INSERT INTO snapshots(device, payload) VALUES (?, ?) ON CONFLICT(device) DO UPDATE SET payload = excluded.payload"
-            ).bind(device, JSON.stringify(snapshot)).run();
+            if (await saveSnapshot(DB, device, update.snapshot, update.activity)) {
+                ctx.waitUntil(sendActivityNotifications(env).catch(() => console.warn("Activity push will be retried")));
+            }
             return respond(204);
         } catch {
             return respond(503, { error: "storage_unavailable" });

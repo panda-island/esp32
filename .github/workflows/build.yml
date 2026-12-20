@@ -10,6 +10,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - run: python -m pip install platformio==6.1.18
       - name: Test lending rules
         run: g++ -std=c++11 -Wall -Wextra -Werror -Iinclude test/model_test.cpp -o /tmp/model-test && /tmp/model-test
@@ -17,6 +20,8 @@ jobs:
         run: node test/dashboard_test.cjs
       - name: Test Python cloud API
         run: python -m unittest discover -s test -p 'test_cloud_api.py'
+      - name: Test Cloudflare activity and due notifications
+        run: node test/cloudflare_push_test.mjs
       - name: Check Arduino export
         run: python tools/export_arduino.py --check
       - name: Compile phone display firmware

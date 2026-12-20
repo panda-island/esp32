@@ -8,6 +8,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <esp_timer.h>
+#include <esp_system.h>
 #include <driver/gpio.h>
 #include <atomic>
 #include "Config.h"
@@ -47,8 +48,15 @@ uint32_t wifiPhaseAt = 0;
 uint32_t apRetryAt = 0;
 const char* wifiMessage = "請選擇借還箱要連線的 2.4 GHz Wi-Fi。";
 Model model;
-struct Event { std::string action,user,item; int64_t at; uint32_t uptime; };
+struct Event { std::string action,user,item; int64_t at; uint32_t uptime; std::string id,userUid; };
 std::vector<Event> events;
+std::string newEventId() {
+ char id[33];
+ snprintf(id,sizeof(id),"%08lx%08lx%08lx%08lx",
+          static_cast<unsigned long>(esp_random()),static_cast<unsigned long>(esp_random()),
+          static_cast<unsigned long>(esp_random()),static_cast<unsigned long>(esp_random()));
+ return id;
+}
 String status="READY", activeUid, lastUid, lastScanUid, line;
 bool returning=false, readerOk=false, storageOk=false;
 bool relayConfigured = false;
@@ -113,7 +121,9 @@ void encode(JsonDocument& d){
  for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanHours"]=p.loanHours;}
  JsonArray is=d["items"].to<JsonArray>();
  for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;}
- JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;}
+ JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;
+  if(!e.id.empty()){o["eventId"]=e.id;o["userUid"]=e.userUid;}
+ }
 }
 bool save(){
  if(!storageOk)return false;
@@ -128,7 +138,7 @@ void updateCloud(){
  const uint32_t elapsed=now-cloudQueuedAt;
  if(elapsed<CLOUD_QUEUE_RETRY_MS || (!cloudDirty && elapsed<CLOUD_REFRESH_MS))return;
  cloudQueuedAt=now;
- JsonDocument d;encode(d);String payload;
+ JsonDocument d;encode(d);d["activityVersion"]=1;String payload;
  if(!d.overflowed() && serializeJson(d,payload)==measureJson(d) && CloudSync::enqueue(std::move(payload)))cloudDirty=false;
 }
 bool load(){
@@ -146,7 +156,7 @@ bool load(){
   if(!validUid(uid)||!validText(name)||!validText(cat)||(!owner.isEmpty()&&next.person(owner.c_str())<0)||due<0||!next.addItem({uid.c_str(),name.c_str(),cat.c_str(),owner.c_str(),due}))return false;
  }
  if(d["events"].size()>20)return false;
- for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>()});
+ for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>(),o["eventId"] | "",o["userUid"] | ""});
  model=next;return true;
 }
 void setLockOutput(bool on) {
@@ -346,7 +356,7 @@ void scan(const String& uid){
  if(result=="BORROWED"||result=="RETURNED"){
   int pi=model.person(activeUid.c_str()),ii=model.item(uid.c_str());
   if(events.size()>=20)events.erase(events.begin());
-  events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000});
+  events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000,newEventId(),activeUid.c_str()});
   if(!save()){model=before;events=priorEvents;announce("SAVE_FAILED");return;}
   activeUid=""; // inventory completion does not extend the unlock window
   startSuccessFlash();

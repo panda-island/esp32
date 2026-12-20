@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { timingSafeEqual, webcrypto } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+const cloud = new URL("../server/cloudflare/", import.meta.url);
+const read = path => readFileSync(new URL(path, cloud), "utf8");
+const source = read("worker.mjs")
+    .replace(/from "(\.\/[^"]+\.mjs)"/g, (_, path) => `from "${new URL(path, cloud).href}"`)
+    .replace(/import (\w+) from "\.\/([^"]+\.html)";/g, (_, name, page) =>
+        `const ${name} = ${JSON.stringify(read(page))};`);
+const { default: worker } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+
+const sqlite = new DatabaseSync(":memory:");
+for (const file of readdirSync(new URL("migrations/", cloud)).sort()) {
+    sqlite.exec(read("migrations/" + file));
+}
+const db = {
+    prepare(sql) {
+        function bind(...values) {
+            const statement = sqlite.prepare(sql);
+            return {
+                first: async () => statement.get(...values) ?? null,
+                all: async () => ({ results: statement.all(...values) }),
+                run: async () => ({ meta: statement.run(...values) })
+            };
+        }
+        return { bind, all: () => bind().all() };
+    },
+    async batch(statements) {
+        sqlite.exec("BEGIN");
+        try {
+            const results = [];
+            for (const statement of statements) results.push(await statement.run());
+            sqlite.exec("COMMIT");
+            return results;
+        } catch (error) {
+            sqlite.exec("ROLLBACK");
+            throw error;
+        }
+    }
+};
+crypto.subtle.timingSafeEqual ??= (a, b) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const { privateKey } = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+const env = {
+    DB: db, RFID_DEVICE_ID: "fixture", RFID_READ_TOKEN: "r".repeat(32), RFID_WRITE_TOKEN: "w".repeat(32),
+    APNS_TEAM_ID: "TESTTEAM", APNS_KEY_ID: "TESTKEY",
+    APNS_PRIVATE_KEY: Buffer.from(await crypto.subtle.exportKey("pkcs8", privateKey)).toString("base64")
+};
+const notifications = [];
+let simulateFailure = false;
+globalThis.fetch = async (url, request) => {
+    assert.match(url, /^https:\/\/api\.push\.apple\.com\/3\/device\//);
+    assert.equal(request.headers["apns-push-type"], "alert");
+    const body = JSON.parse(request.body);
+    assert.equal(body.aps.sound, "default");
+    if (simulateFailure) return Response.json({ reason: "ServiceUnavailable" }, { status: 503 });
+    notifications.push([new URL(url).pathname.split("/").at(-1), body.aps.alert.title]);
+    return new Response();
+};
+
+const base = "https://fixture.test/api/v1/devices/fixture/";
+const now = () => Math.floor(Date.now() / 1000);
+const user = "12345678";
+const other = "92345678";
+const fixture = {
+    version: 1, activityVersion: 1,
+    people: [user, other].map(uid => ({ uid, name: "同名", quota: 3 })),
+    items: [{ uid: "ABCDEF01", name: "耳機", category: "配件", borrower: "", due: 0 }],
+    events: []
+};
+async function put(payload) {
+    const work = [];
+    const response = await worker.fetch(new Request(base + "snapshot", {
+        method: "PUT", headers: { Authorization: "Bearer " + env.RFID_WRITE_TOKEN }, body: JSON.stringify(payload)
+    }), env, { waitUntil(promise) { work.push(promise); } });
+    assert.equal(response.status, 204);
+    await Promise.all(work);
+}
+const event = (number, action, userUid = user, at = now()) => ({
+    eventId: number.toString(16).padStart(32, "0"), userUid, action, user: "同名", item: "耳機", at, uptime: number
+});
+await put(fixture);
+const { payload } = sqlite.prepare("SELECT payload FROM snapshots").get();
+const [bound, different] = JSON.parse(payload).people;
+for (const [proof, subject, token] of [
+    ["phone1", bound.id, "a".repeat(64)],
+    ["phone2", bound.id, "b".repeat(64)],
+    ["phone3", different.id, "c".repeat(64)]
+]) {
+    sqlite.prepare("INSERT INTO bindings VALUES (?, ?, ?, ?)").run("fixture", proof, subject, "同名");
+    sqlite.prepare("INSERT INTO push_devices VALUES (?, ?, ?)").run("fixture", proof, token);
+}
+const borrowed = event(1, "BORROWED");
+const returned = event(2, "RETURNED");
+const legacy = { action: "BORROWED", user: "同名", item: "耳機", at: 0, uptime: 0 };
+await Promise.all([
+    put({ ...fixture, events: [legacy, borrowed, returned] }),
+    put({ ...fixture, events: [legacy, borrowed, returned] })
+]);
+assert.deepEqual(notifications, [
+    ["a".repeat(64), "借出成功"], ["b".repeat(64), "借出成功"],
+    ["a".repeat(64), "歸還成功"], ["b".repeat(64), "歸還成功"]
+]);
+const response = await worker.fetch(new Request(base + "snapshot", {
+    headers: { Authorization: "Bearer " + env.RFID_READ_TOKEN }
+}), env);
+const snapshot = await response.json();
+assert.equal(snapshot.activityIDs, undefined);
+assert.equal(snapshot.events[0].userUid, undefined);
+assert.equal(snapshot.events[0].eventId, undefined);
+assert.equal(snapshot.events[0].action, "RETURNED");
+
+await put({ ...fixture, events: [event(3, "BORROWED", user, now() - 86401)] });
+assert.equal(notifications.length, 4);
+
+simulateFailure = true;
+await put({ ...fixture, events: [event(4, "RETURNED")] });
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM push_activity").get().count, 2);
+sqlite.prepare("DELETE FROM bindings WHERE proof = ?").run("phone2");
+sqlite.exec("UPDATE push_activity SET retry_at = 0");
+simulateFailure = false;
+await worker.scheduled({}, env);
+assert.deepEqual(notifications.slice(4), [["a".repeat(64), "歸還成功"]]);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM push_activity").get().count, 0);
+
+await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: now() + 3600 }] });
+await worker.scheduled({}, env);
+await worker.scheduled({}, env);
+assert.deepEqual(notifications.slice(5), [["a".repeat(64), "借用物品即將到期"]]);
+console.log("Cloudflare activity and due push tests passed");
