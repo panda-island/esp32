@@ -66,32 +66,36 @@ export async function sendActivityNotifications(env, { scheduled = false } = {})
                     WHERE snapshots.device=push_activity_seen.device AND value=push_activity_seen.id)`).bind(now)
         ]);
     }
-    const { results: claimed } = await db.prepare(
-        `UPDATE push_activity SET retry_at = ?
-         WHERE id IN (SELECT a.id FROM push_activity a JOIN push_devices p USING(device, proof)
-                      WHERE a.device=? AND a.retry_at<=? AND a.expires>? ORDER BY a.retry_at, a.id LIMIT 12)
-         RETURNING id`
-    ).bind(now + 60, device, now, now).all();
-    if (!claimed.length) return;
-    const { results: pending } = await db.prepare(
-        `SELECT a.id, a.event_id, a.proof, a.action, a.item, a.expires, p.token
-         FROM push_activity a JOIN push_devices p USING(device, proof)
-         WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY a.id`
-    ).bind(JSON.stringify(claimed.map(row => row.id))).all();
-    if (!pending.length) return;
-    const jwt = await providerToken(env, now);
-    const delivered = await Promise.all(pending.map(async row => {
-        const borrowed = row.action === "BORROWED";
-        const sent = await deliverAlert(env, jwt, row, row.event_id, row.expires, {
-            title: borrowed ? "借出成功" : "歸還成功",
-            body: borrowed ? `你已借出「${row.item}」。` : `你已歸還「${row.item}」。`
-        });
-        return sent ? row.id : null;
-    }));
-    const complete = delivered.filter(id => id !== null);
-    if (complete.length) {
-        await db.prepare("DELETE FROM push_activity WHERE id IN (SELECT value FROM json_each(?))")
-            .bind(JSON.stringify(complete)).run();
+    let jwt;
+    for (let batch = 0; batch < 3; batch += 1) {
+        const { results: claimed } = await db.prepare(
+            `UPDATE push_activity SET retry_at = ?
+             WHERE id IN (SELECT a.id FROM push_activity a JOIN push_devices p USING(device, proof)
+                          WHERE a.device=? AND a.retry_at<=? AND a.expires>? ORDER BY a.retry_at, a.id LIMIT 12)
+             RETURNING id`
+        ).bind(now + 60, device, now, now).all();
+        if (!claimed.length) return;
+        const { results: pending } = await db.prepare(
+            `SELECT a.id, a.event_id, a.proof, a.action, a.item, a.expires, p.token
+             FROM push_activity a JOIN push_devices p USING(device, proof)
+             WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY a.id`
+        ).bind(JSON.stringify(claimed.map(row => row.id))).all();
+        if (!pending.length) return;
+        jwt ??= await providerToken(env, now);
+        const delivered = await Promise.all(pending.map(async row => {
+            const borrowed = row.action === "BORROWED";
+            const sent = await deliverAlert(env, jwt, row, row.event_id, row.expires, {
+                title: borrowed ? "借出成功" : "歸還成功",
+                body: borrowed ? `你已借出「${row.item}」。` : `你已歸還「${row.item}」。`
+            });
+            return sent ? row.id : null;
+        }));
+        const complete = delivered.filter(id => id !== null);
+        if (complete.length) {
+            await db.prepare("DELETE FROM push_activity WHERE id IN (SELECT value FROM json_each(?))")
+                .bind(JSON.stringify(complete)).run();
+        }
+        if (claimed.length < 12) return;
     }
 }
 
@@ -102,7 +106,8 @@ export async function sendDueNotifications(env) {
     const saved = await db.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(env.RFID_DEVICE_ID).first();
     if (!saved) return;
     const snapshot = JSON.parse(saved.payload);
-    const due = snapshot.items.filter(item => item.borrowerID && item.due > now && item.due <= now + 86400);
+    const due = snapshot.items.filter(item => item.borrowerID && item.due > now && item.due <= now + 86400)
+        .sort((lhs, rhs) => lhs.due - rhs.due);
     await db.prepare("DELETE FROM push_sent WHERE expires <= ?").bind(now).run();
     if (!due.length) return;
     const { results } = await db.prepare(
@@ -116,16 +121,18 @@ export async function sendDueNotifications(env) {
     for (const reminder of reminders) {
         const id = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(reminder.id))));
         if (!sent.has(id)) pending.push({ ...reminder, id });
-        if (pending.length === 12) break;
+        if (pending.length === 24) break;
     }
     if (!pending.length) return;
     const jwt = await providerToken(env, now);
-    for (const { row, item, id } of pending) {
-        if (await deliverAlert(env, jwt, row, id, item.due, {
-            title: "借用物品即將到期", body: `「${item.name}」將於一天內到期，請記得歸還。`
-        })) {
-            await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?)")
-                .bind(id, item.due).run();
-        }
+    for (let offset = 0; offset < pending.length; offset += 6) {
+        await Promise.all(pending.slice(offset, offset + 6).map(async ({ row, item, id }) => {
+            if (await deliverAlert(env, jwt, row, id, item.due, {
+                title: "借用物品即將到期", body: "「" + item.name + "」將於一天內到期，請記得歸還。"
+            })) {
+                await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?)")
+                    .bind(id, item.due).run();
+            }
+        }));
     }
 }

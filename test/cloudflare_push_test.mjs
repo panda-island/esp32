@@ -219,3 +219,11 @@ assert.equal(issued.events[0].subject, null);
 assert.equal(issued.people[1].id, different.id);
 assert.equal(sqlite.prepare("SELECT command_result FROM box_operation").get().command_result, "expired");
 console.log("Cloudflare inventory privacy, bindings, deletion, modes, push and door tests passed");
+
+const burst = Array.from({ length: 20 }, (_, index) => event(100 + index, 'BORROWED', other));
+const beforeBurst = notifications.length;
+await put({ ...newIssue, events: burst });
+assert.equal(notifications.length - beforeBurst, 20);
+assert.ok(notifications.slice(beforeBurst).every(([token]) => token === 'c'.repeat(64)));
+assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM push_activity').get().count, 0);
+console.log('Cloudflare notification burst drains multiple batches');
