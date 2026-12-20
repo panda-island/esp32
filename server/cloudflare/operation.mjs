@@ -33,28 +33,37 @@ export async function handleOperation(request, env, device, reader, helpers) {
             }
             const sessionUntil = data.remaining > 0 ? Math.min(data.sessionUntil, now + data.remaining) : null;
             const state = await prepare(
-                `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register, door_until)
-                 VALUES(?, ?, ?, ?, ?, ?, ?)
+                `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register, door_until, registration_supported, card_deletion_supported)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(device) DO UPDATE SET mode=excluded.mode, status=excluded.status,
                      session_until=excluded.session_until, updated_at=excluded.updated_at, can_register=excluded.can_register,
                      door_until=excluded.door_until,
-                     command_result=CASE WHEN command_id=? AND command_result IS NULL THEN ? ELSE command_result END
-                 RETURNING command_id, command_mode, command_until, command_result`,
+                     registration_supported=excluded.registration_supported, card_deletion_supported=excluded.card_deletion_supported,
+                     command_result=CASE WHEN command_id=? AND command_result IS NULL AND command_until>? THEN ? ELSE command_result END
+                 RETURNING command_id, command_mode, command_until, command_result, command_proof`,
                 device, data.mode, statuses.has(data.status) ? data.status : "READY", sessionUntil, now,
                 data.canRegister === true ? 1 : 0,
                 data.doorRemaining == null ? null : now + data.doorRemaining,
-                data.ack ?? null, data.result ?? null
+                data.registrationSupported === false ? 0 : (data.registrationSupported === true || data.canRegister === true ? 1 : null),
+                data.cardDeletionSupported === true ? 1 : 0,
+                data.ack ?? null, now, data.result ?? null
             ).first();
             const pairing = await prepare(
                 `SELECT id, expires, registration_name AS registrationName FROM pairing
                  WHERE device=? AND expires>? AND subject IS NULL AND registration_error IS NULL
                  AND (registration_name IS NULL OR ?=1)`, device, now, data.canRegister === true ? 1 : 0
             ).first();
+            const assigned = state.command_until > now && !state.command_result && state.command_proof &&
+                await prepare("SELECT 1 FROM bindings WHERE device=? AND proof=?", device, state.command_proof).first();
+            const deletion = data.cardDeletionSupported === true ? await prepare(
+                "SELECT subject FROM card_deletions WHERE device=? AND NOT EXISTS (SELECT 1 FROM snapshots s, " +
+                "json_each(s.payload, '$.items') i WHERE s.device=card_deletions.device AND " +
+                "i.value ->> '$.borrowerID'=card_deletions.subject) ORDER BY queued_at LIMIT 1", device
+            ).first() : null;
             return respond(200, {
-                pairing,
-                command: state.command_until > now && !state.command_result ? {
-                    id: state.command_id, mode: state.command_mode, expires: state.command_until
-                } : null
+                pairing, deletion: deletion?.subject ?? null,
+                command: assigned ? { id: state.command_id, mode: state.command_mode,
+                    expires: state.command_until } : null
             });
         }
         if (!reader && method === "GET") {
@@ -78,22 +87,24 @@ export async function handleOperation(request, env, device, reader, helpers) {
             if (!modes.has(data?.mode) || typeof data.id !== "string" || !commandID.test(data.id)) {
                 return respond(400, { error: "invalid_operation" });
             }
-            const binding = await prepare(
-                `SELECT 1 FROM bindings b JOIN snapshots s USING(device), json_each(s.payload, '$.people') p
-                 WHERE b.device = ? AND b.proof = ? AND json_extract(p.value, '$.id') = b.subject`,
-                device, await hash(proof)
-            ).first();
-            if (!binding) return respond(401, { error: "unauthorized" });
-            const queued = await prepare(
-                `UPDATE box_operation SET command_id=?, command_mode=?, command_until=?, command_result=NULL
-                 WHERE device=? AND updated_at>? AND COALESCE(session_until, 0)<=?
-                 AND door_until IS NULL
-                 AND status NOT IN ('READER_UNAVAILABLE', 'STORAGE_ERROR', 'DOOR_ALARM', 'DOOR_HELD_ALARM', 'DOOR_CLOSE_REQUIRED')
-                 AND (command_until IS NULL OR command_until<=? OR command_result IS NOT NULL)
-                 RETURNING command_id`,
-                data.id, data.mode, now + freshSeconds, device, now - freshSeconds, now, now
-            ).first();
-            return queued ? respond(202) : respond(409, { error: "reader_busy_or_offline" });
+            const digest = await hash(proof);
+            const [queued, binding] = await env.DB.batch([
+                prepare(
+                    "UPDATE box_operation SET command_id=?, command_mode=?, command_until=?, command_result=NULL, " +
+                    "command_proof=? " +
+                    "WHERE device=? AND updated_at>? AND COALESCE(session_until, 0)<=? " +
+                    "AND door_until IS NULL " +
+                    "AND status NOT IN ('READER_UNAVAILABLE', 'STORAGE_ERROR', 'DOOR_ALARM', 'DOOR_HELD_ALARM', 'DOOR_CLOSE_REQUIRED') " +
+                    "AND (command_until IS NULL OR command_until<=? OR command_result IS NOT NULL OR command_proof=?) " +
+                    "AND EXISTS (SELECT 1 FROM bindings b JOIN snapshots s USING(device), json_each(s.payload, '$.people') p " +
+                    "WHERE b.device=box_operation.device AND b.proof=? AND p.value ->> '$.id'=b.subject) RETURNING command_id",
+                    data.id, data.mode, now + freshSeconds, digest, device, now - freshSeconds, now, now, digest, digest
+                ),
+                prepare("SELECT 1 FROM bindings WHERE device=? AND proof=?", device, digest)
+            ]);
+            if (queued.results.length) return respond(202);
+            if (!binding.results.length) return respond(401, { error: "unauthorized" });
+            return respond(409, { error: "reader_busy_or_offline" });
         }
     } catch {
         return respond(503, { error: "storage_unavailable" });

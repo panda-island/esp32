@@ -5,11 +5,13 @@ import hmac
 import json
 import os
 import re
+import socket
 import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import BoundedSemaphore, Timer
 from pathlib import Path
 
 
@@ -95,25 +97,55 @@ def public_snapshot(payload, settings):
             "id": identifier,
             "name": short_text(item["name"]),
             "category": short_text(item["category"]),
-            "borrower": borrower or None,
+            "borrowed": bool(borrower),
             "due": timestamp(item["due"]),
         })
 
-    events = []
-    for index, event in enumerate(reversed(limited_list(payload["events"], 20))):
-        action = event["action"]
-        if action not in ("BORROWED", "RETURNED"):
+    for event in limited_list(payload["events"], 20):
+        if event["action"] not in ("BORROWED", "RETURNED"):
             raise ValueError("Invalid action")
-        events.append({
-            "id": index, "action": action, "user": short_text(event["user"]),
-            "item": short_text(event["item"]), "at": timestamp(event["at"]),
+        short_text(event["user"])
+        short_text(event["item"])
+        timestamp(event["at"])
+    return {"syncedAt": int(time.time()), "items": items}
+
+
+def inventory_summary(snapshot):
+    now = int(time.time())
+    items = []
+    for item in snapshot["items"]:
+        borrowed = item.get("borrowed", bool(item.get("borrower")))
+        due = item.get("due")
+        items.append({
+            "id": item["id"], "name": item["name"], "category": item["category"],
+            "borrowed": borrowed, "overdue": bool(borrowed and due and due < now),
+            "borrower": "借用中" if borrowed else None, "due": None,
         })
-    return {"syncedAt": int(time.time()), "items": items, "events": events}
+    return {"syncedAt": snapshot["syncedAt"], "items": items, "events": []}
 
 
-class LendingAPI(HTTPServer):
+class LendingAPI(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def process_request(self, request, client_address):
+        if not self.workers.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.workers.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.workers.release()
+
     def __init__(self, address, settings):
         self.settings = settings
+        self.workers = BoundedSemaphore(8)
         with closing(sqlite3.connect(settings.database)) as database, database:
             database.execute("CREATE TABLE IF NOT EXISTS snapshots (device TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         super().__init__(address, LendingRequest)
@@ -123,6 +155,24 @@ class LendingRequest(BaseHTTPRequestHandler):
     def setup(self):
         self.request.settimeout(5)
         super().setup()
+
+    def handle(self):
+        # Idle socket timeouts do not bound a request that continually sends bytes.
+        def expire():
+            try:
+                self.request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = Timer(10, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError):
+            pass
+        finally:
+            timer.cancel()
 
     def log_message(self, format, *args):
         # The proxy can log request metrics without logging tokens or snapshots.
@@ -168,7 +218,7 @@ class LendingRequest(BaseHTTPRequestHandler):
             self.respond(503, {"error": "storage_unavailable"})
             return
         if row:
-            self.respond(200, json.loads(row[0]))
+            self.respond(200, inventory_summary(json.loads(row[0])))
         else:
             self.respond(404, {"error": "no_snapshot"})
 

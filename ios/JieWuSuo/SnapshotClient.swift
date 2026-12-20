@@ -28,7 +28,9 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         case 201, 204: return nil
         case 400 where registrationName != nil: throw ConnectionError.invalidRegistrationName
         case 401: throw ConnectionError.rejected
-        case 409: throw ConnectionError.pairingBusy
+        case 409:
+            let code = try? JSONDecoder().decode([String: String].self, from: data)["error"]
+            throw code == "registration_reader_busy" ? ConnectionError.registrationReaderBusy : .pairingBusy
         case 410: throw ConnectionError.pairingExpired
         case 412: throw ConnectionError.registrationFirmwareRequired
         case 422:
@@ -51,6 +53,17 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         case 204: return nil
         case 401: throw ConnectionError.cardRemoved
         case 404: throw ConnectionError.noSnapshot
+        default: throw ConnectionError.badResponse
+        }
+    }
+
+    func deleteCard(_ connection: ServerConnection, proof: String) async throws {
+        let (_, status) = try await send(connection.endpoint("profile").appending(component: "card"), token: proof, method: "DELETE")
+        switch status {
+        case 202: return
+        case 401: throw ConnectionError.cardRemoved
+        case 409: throw ConnectionError.deletionHasLoans
+        case 412: throw ConnectionError.deletionFirmwareRequired
         default: throw ConnectionError.badResponse
         }
     }

@@ -16,6 +16,9 @@ struct HistoryView: View {
                         }
                     }
                 } else if let events = store.profile?.events {
+                    if store.profileIsStale {
+                        LendingCard { Label("更新失敗，以下為上次同步的資料", systemImage: "wifi.exclamationmark") }
+                    }
                     if events.isEmpty {
                         LendingCard { Label("近期沒有可顯示的個人紀錄", systemImage: "clock") }
                     }

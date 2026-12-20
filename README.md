@@ -125,7 +125,9 @@ WS2812B 等待使用者卡時先熄滅 0.5 秒，再以彩虹呼吸燈提示；�
 3. Arduino IDE「檔案 → 偏好設定 → 額外的開發板管理員網址」加入：
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
 4. 開發板管理員搜尋 **esp32 by Espressif Systems**，安裝 **2.0.17**（與本專案 Arduino CI 相同版本），選 **NodeMCU-32S**。
-5. 函式庫管理員安裝 **MFRC522 1.4.12** 、**ArduinoJson 7.2.1** 和 **Adafruit NeoPixel 1.15.2**。手機版本不需要 U8g2；WiFi、SPI、WebServer、Preferences 與 ESP Timer 已由 ESP32 開發板套件提供。
+5. 開發板管理員請使用 **esp32 3.3.12**，分割表選 Default。函式庫管理員安裝 **MFRC522 1.4.12** 、**ArduinoJson 7.4.3** 和 **Adafruit NeoPixel 1.15.2**。手機版本不需要 U8g2。WiFi、SPI、WebServer、Preferences、LittleFS 與 ESP Timer 已由 ESP32 開發板套件提供。
+
+   已使用的箱子請保留現有分割表與快閃內容，燒錄時維持「Erase All Flash Before Sketch Upload」停用。新版第一次啟動會把卡片、借還狀態和近期紀錄從原本的 NVS 遷移到 LittleFS。舊韌體只看得見遷移前的那份資料，請避免在新版開始借還後降回舊版。
 6. `Config.h` 已預設 `ENABLE_OLED=0`。先用 RC522 加手機測試讀卡與借還，門鎖輸出須設定觸發方式才會由韌體控制。
 7. USB 資料線接 ESP32，選擇相應 COM 埠，按「驗證」再按「上傳」。若卡在 Connecting，按住 BOOT，開始寫入後放開。
 8. 開啟序列監控視窗，**115200 baud、Newline／新增行**。若無輸出，按 ESP32 的 EN／RESET；若沒有 COM 埠，依板上 USB 晶片安裝 CP210x 或 CH340 官方驅動。

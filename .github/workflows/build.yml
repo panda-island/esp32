@@ -6,11 +6,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - run: python -m pip install platformio==6.1.18
@@ -30,7 +30,7 @@ jobs:
         run: python tools/export_arduino.py --check
       - name: Compile phone display firmware
         run: pio run -e nodemcu-32s
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: esp32-firmware
           path: |
@@ -41,13 +41,13 @@ jobs:
   arduino:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db # v2
       - name: Install ESP32 and libraries
         run: |
           arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli core install esp32:esp32@2.0.17 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-          arduino-cli lib install "MFRC522@1.4.12" "ArduinoJson@7.2.1" "Adafruit NeoPixel@1.15.2"
+          arduino-cli core install esp32:esp32@3.3.12 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli lib install "MFRC522@1.4.12" "ArduinoJson@7.4.3" "Adafruit NeoPixel@1.15.2"
       - name: Compile ready-to-open Arduino sketch
         run: arduino-cli compile --fqbn esp32:esp32:nodemcu-32s arduino/RfidLending
       - name: Compile Arduino sketch with cloud sync enabled

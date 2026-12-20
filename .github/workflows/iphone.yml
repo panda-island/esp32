@@ -11,7 +11,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Build for iPhone
         run: |
           xcodebuild -version
@@ -30,13 +30,14 @@ jobs:
           test "$(plutil -extract MinimumOSVersion raw "$APP/Info.plist")" = 17.0
           test "$(lipo -archs "$APP/JieWuSuo")" = arm64
           test -f "$APP/Assets.car"
+          plutil -lint "$APP/PrivacyInfo.xcprivacy"
           test ! -e "$APP/PrivateConnection.plist"
           ditto "$APP" "$RUNNER_TEMP/package/Payload/JieWuSuo.app"
           OUT="$PWD/dist/JieWuSuo-unsigned.ipa"
           cd "$RUNNER_TEMP/package"
           ditto -c -k --keepParent Payload "$OUT"
           unzip -t "$OUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: JieWuSuo-unsigned-IPA
           path: dist/JieWuSuo-unsigned.ipa

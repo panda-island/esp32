@@ -61,8 +61,8 @@ profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 mkdir -p "$profiles"
 cp "$work/app.mobileprovision" "$profiles/$profile_id.mobileprovision"
 
-# TestFlight runs 1 and 2 used version 1.0. Start the next release at 1.0.1.
-version="1.0.$((GITHUB_RUN_NUMBER - 2))"
+# The bundle and both build workflows take the release version from App.xcconfig.
+version="$(sed -n 's/^MARKETING_VERSION = //p' ios/App.xcconfig)"
 build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
 echo "TestFlight version $version (build $build)"
 xcodebuild -project ios/JieWuSuo.xcodeproj -scheme JieWuSuo -configuration Release \
@@ -74,6 +74,7 @@ xcodebuild -exportArchive -archivePath "$work/JieWuSuo.xcarchive" -exportPath "$
   -exportOptionsPlist "$work/export.plist"
 app="$work/JieWuSuo.xcarchive/Products/Applications/JieWuSuo.app"
 test -f "$app/PrivateConnection.plist"
+plutil -lint "$app/PrivacyInfo.xcprivacy"
 test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$version"
 test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$build"
 test "$(plutil -extract MinimumOSVersion raw "$app/Info.plist")" = 17.0

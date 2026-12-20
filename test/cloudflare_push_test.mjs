@@ -20,6 +20,7 @@ const db = {
         function bind(...values) {
             const statement = sqlite.prepare(sql);
             return {
+                hasColumns: statement.columns().length > 0,
                 first: async () => statement.get(...values) ?? null,
                 all: async () => ({ results: statement.all(...values) }),
                 run: async () => ({ meta: statement.run(...values) })
@@ -31,7 +32,7 @@ const db = {
         sqlite.exec("BEGIN");
         try {
             const results = [];
-            for (const statement of statements) results.push(await statement.run());
+            for (const statement of statements) results.push(statement.hasColumns ? await statement.all() : await statement.run());
             sqlite.exec("COMMIT");
             return results;
         } catch (error) {
@@ -106,11 +107,11 @@ const response = await worker.fetch(new Request(base + "snapshot", {
     headers: { Authorization: "Bearer " + env.RFID_READ_TOKEN }
 }), env);
 const snapshot = await response.json();
-assert.equal(snapshot.activityIDs, undefined);
-assert.equal(snapshot.events[0].userUid, undefined);
-assert.equal(snapshot.events[0].eventId, undefined);
-assert.equal(snapshot.events[0].subject, undefined);
-assert.equal(snapshot.events[0].action, "RETURNED");
+assert.equal(snapshot.people, undefined);
+assert.deepEqual(snapshot.events, []);
+assert.equal(snapshot.items[0].due, null);
+assert.equal(snapshot.items[0].borrower, null);
+assert.equal(snapshot.items[0].borrowed, false);
 
 await put({ ...fixture, events: [event(3, "BORROWED", user, now() - 86401)] });
 assert.equal(notifications.length, 4);
@@ -133,7 +134,7 @@ assert.deepEqual(notifications.slice(5), [["a".repeat(64), "借用物品即將�
 async function reportDoor(status, doorRemaining, remaining = 0) {
     const response = await worker.fetch(new Request(base + "operation/reader", {
         method: "PUT", headers: { Authorization: "Bearer " + env.RFID_WRITE_TOKEN },
-        body: JSON.stringify({ mode: "borrow", status, remaining, doorRemaining, sessionUntil: now() + remaining })
+        body: JSON.stringify({ mode: "borrow", status, remaining, doorRemaining, cardDeletionSupported: true, registrationSupported: true, sessionUntil: now() + remaining })
     }), env);
     assert.equal(response.status, 200);
     return (await worker.fetch(new Request(base + "operation", {
@@ -180,4 +181,41 @@ assert.equal(closedRound.status, "DOOR_LOCKED");
 assert.equal(closedRound.doorUntil, null);
 assert.equal(closedRound.sessionUntil, null);
 assert.equal((await selectReturnMode()).status, 202);
-console.log("Cloudflare push and door operation tests passed");
+const shared = { Authorization: "Bearer " + env.RFID_READ_TOKEN };
+const personalAuth = { Authorization: "Bearer " + bindingProof };
+const hidden = await worker.fetch(new Request(base + "profile", { headers: shared }), env);
+assert.equal(hidden.status, 401);
+const attemptHeaders = { ...shared, "X-Pairing-ID": "2".repeat(32), "X-Pairing-Proof": "3".repeat(64) };
+async function attemptRegistration() {
+    return worker.fetch(new Request(base + "pairing", {
+        method: "POST", headers: attemptHeaders, body: JSON.stringify({ name: "新使用者" })
+    }), env);
+}
+assert.equal((await attemptRegistration()).status, 409);
+await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: now() - 10 }] });
+const occupied = await (await worker.fetch(new Request(base + "snapshot", { headers: shared }), env)).json();
+assert.deepEqual(occupied.events, []);
+assert.equal(occupied.items[0].borrower, "借用中");
+assert.equal(occupied.items[0].due, null);
+assert.equal(occupied.items[0].overdue, true);
+assert.equal((await worker.fetch(new Request(base + "profile/card", { method: "DELETE", headers: personalAuth }), env)).status, 409);
+await put(fixture);
+const requested = await worker.fetch(new Request(base + "profile/card", { method: "DELETE", headers: personalAuth }), env);
+assert.equal(requested.status, 202);
+const reported = await worker.fetch(new Request(base + "operation/reader", {
+    method: "PUT", headers: { Authorization: "Bearer " + env.RFID_WRITE_TOKEN },
+    body: JSON.stringify({ mode: "borrow", status: "READY", remaining: 0, cardDeletionSupported: true })
+}), env);
+assert.equal((await reported.json()).deletion, bound.id);
+const newIssue = { ...fixture, issuanceVersion: 1, people: [{ ...fixture.people[0], issue: "a".repeat(32) }, fixture.people[1]] };
+await put({ ...newIssue, events: [personal] });
+assert.equal((await worker.fetch(new Request(base + "profile", { headers: personalAuth }), env)).status, 401);
+assert.equal((await selectReturnMode()).status, 401);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM bindings WHERE subject=?").get(bound.id).count, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM push_devices WHERE token=?").get("a".repeat(64)).count, 0);
+assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM card_deletions").get().count, 0);
+const issued = JSON.parse(sqlite.prepare("SELECT payload FROM snapshots").get().payload);
+assert.equal(issued.events[0].subject, null);
+assert.equal(issued.people[1].id, different.id);
+assert.equal(sqlite.prepare("SELECT command_result FROM box_operation").get().command_result, "expired");
+console.log("Cloudflare inventory privacy, bindings, deletion, modes, push and door tests passed");

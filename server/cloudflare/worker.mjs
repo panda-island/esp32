@@ -7,8 +7,9 @@ const publicPages = new Map([["/privacy", privacyPolicy], ["/support", supportPa
 
 const maxBody = 32_768;
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
+const issuePattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
-const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|push|operation|operation\/reader)$/;
+const routePattern = /^\/api\/v1\/devices\/([A-Za-z0-9_-]{1,40})\/(snapshot|pairing|pairing\/active|pairing\/armed|pairing\/card|profile|profile\/card|push|operation|operation\/reader)$/;
 const encoder = new TextEncoder();
 const registrationErrors = new Set(["item_card", "already_registered", "capacity", "save_failed"]);
 
@@ -58,8 +59,8 @@ async function makeIDKey(token) {
     );
 }
 
-async function cardID(key, uid) {
-    return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(uid)));
+async function cardID(key, uid, issue = "") {
+    return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(issue ? uid + ":" + issue : uid)));
 }
 
 async function readSnapshot(request) {
@@ -87,14 +88,18 @@ async function readSnapshot(request) {
 async function publicSnapshot(payload, token) {
     if (payload?.version !== 1) throw new Error("Invalid version");
     const people = new Map();
-    for (const { uid, name, quota } of limitedList(payload.people, 20)) {
+    const issuedCards = payload.issuanceVersion === 1;
+    for (const { uid, name, quota, issue = "" } of limitedList(payload.people, 20)) {
         if (typeof uid !== "string" || !uidPattern.test(uid) || people.has(uid)) throw new Error("Invalid UID");
-        people.set(uid, { name: shortText(name), quota: Number.isInteger(quota) && quota >= 1 && quota <= 20 ? quota : null });
+        if (issuedCards && (typeof issue !== "string" || (issue !== "" && !issuePattern.test(issue)))) {
+            throw new Error("Invalid card issue");
+        }
+        people.set(uid, { issue: issuedCards ? issue : "", name: shortText(name), quota: Number.isInteger(quota) && quota >= 1 && quota <= 20 ? quota : null });
     }
     const used = new Set(people.keys());
     const hashKey = await makeIDKey(token);
     const subjects = new Map(await Promise.all(Array.from(people, async ([uid, person]) => [uid, {
-        id: await cardID(hashKey, uid), ...person
+        id: await cardID(hashKey, uid, person.issue), name: person.name, quota: person.quota
     }])));
     const items = await Promise.all(limitedList(payload.items, 50).map(async item => {
         const { uid, name, category, borrower, due } = item;
@@ -106,18 +111,22 @@ async function publicSnapshot(payload, token) {
             due: timestamp(due) };
     }));
     const sourceEvents = limitedList(payload.events, 20);
-    const events = sourceEvents.toReversed().map(({ action, user, item, at, userUid }, id) => {
+    const eventSubject = event => (people.get(event.userUid)?.issue === (event.issue ?? "")
+        ? subjects.get(event.userUid)?.id : null);
+    const events = sourceEvents.toReversed().map((event, id) => {
+        const { action, user, item, at } = event;
         if (action !== "BORROWED" && action !== "RETURNED") throw new Error("Invalid action");
         return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at),
-            subject: subjects.get(userUid)?.id ?? null };
+            subject: eventSubject(event) ?? null };
     });
     const activity = payload.activityVersion === 1 ? sourceEvents.flatMap(event => {
-        const subject = subjects.get(event.userUid)?.id;
+        const subject = eventSubject(event);
         if (!subject || typeof event.eventId !== "string" || !/^[a-f0-9]{32}$/.test(event.eventId)) return [];
         return [{ id: event.eventId, subject, action: event.action, item: event.item, at: timestamp(event.at) }];
     }) : [];
     const snapshot = { syncedAt: Math.floor(Date.now() / 1000), items, events, people: Array.from(subjects.values()) };
     if (payload.activityVersion === 1) snapshot.activityIDs = activity.map(event => event.id);
+    if (issuedCards) snapshot.issuanceVersion = 1;
     return { snapshot, activity };
 }
 
@@ -163,7 +172,7 @@ async function handlePairing(request, env, device, action) {
     const auth = request.headers.get("authorization");
     const firmware = action.startsWith("pairing/");
     if (device !== env.RFID_DEVICE_ID ||
-        (!["profile", "push"].includes(action) && !(await isAuthorized(auth, firmware ? RFID_WRITE_TOKEN : RFID_READ_TOKEN)))) {
+        (!["profile", "profile/card", "push"].includes(action) && !(await isAuthorized(auth, firmware ? RFID_WRITE_TOKEN : RFID_READ_TOKEN)))) {
         return respond(401, { error: "unauthorized" });
     }
     try {
@@ -200,7 +209,11 @@ async function handlePairing(request, env, device, action) {
             } catch {
                 return respond(400, { error: "invalid_card" });
             }
-            const subject = await cardID(await makeIDKey(RFID_WRITE_TOKEN), data.uid);
+            const issue = data.issue ?? "";
+            if (typeof issue !== "string" || (issue && !issuePattern.test(issue))) {
+                return respond(400, { error: "invalid_card" });
+            }
+            const subject = await cardID(await makeIDKey(RFID_WRITE_TOKEN), data.uid, issue);
             const row = await prepare(
                 `UPDATE pairing SET subject=?, name=?, expires=? WHERE device=? AND id=? AND expires>? AND subject IS NULL
                  AND registration_error IS NULL AND (registration_name IS NULL OR ?=1) RETURNING id`,
@@ -219,12 +232,13 @@ async function handlePairing(request, env, device, action) {
                     try { registrationName = shortText((await readSnapshot(request))?.name?.trim()); }
                     catch { return respond(400, { error: "invalid_registration_name" }); }
                     const available = await prepare(
-                        "SELECT can_register, updated_at, status FROM box_operation WHERE device=?", device
+                        "SELECT can_register, updated_at, status, registration_supported FROM box_operation WHERE device=?", device
                     ).first();
-                    if (!available?.can_register) return respond(412, { error: "registration_firmware_required" });
-                    if (available.updated_at <= now - 20 || ["READER_UNAVAILABLE", "STORAGE_ERROR"].includes(available.status)) {
+                    if (!available || available.updated_at <= now - 20 || ["READER_UNAVAILABLE", "STORAGE_ERROR"].includes(available.status)) {
                         return respond(503, { error: "registration_reader_unavailable" });
                     }
+                    if (available.registration_supported === 0) return respond(412, { error: "registration_firmware_required" });
+                    if (!available.can_register) return respond(409, { error: "registration_reader_busy" });
                 }
                 const row = await prepare(
                     `INSERT INTO pairing(device, id, proof, expires, registration_name) VALUES (?, ?, ?, ?, ?)
@@ -236,7 +250,7 @@ async function handlePairing(request, env, device, action) {
             }
             if (method === "GET") {
                 const pending = await prepare(
-                    `SELECT subject, armed, registration_error, registration_name FROM pairing
+                    `SELECT subject, armed, registration_error FROM pairing
                      WHERE device=? AND id=? AND proof=? AND expires>?`,
                     device, id, digest, now
                 ).first();
@@ -246,17 +260,17 @@ async function handlePairing(request, env, device, action) {
                 }
                 if (pending.registration_error) return respond(422, { error: pending.registration_error });
                 if (!pending.subject) return respond(202, { ready: Boolean(pending.armed) });
-                if (pending.registration_name) {
-                    const synced = await prepare(
-                        `SELECT 1 FROM snapshots s, json_each(s.payload, '$.people') p
-                         WHERE s.device=? AND json_extract(p.value, '$.id')=?`, device, pending.subject
-                    ).first();
-                    if (!synced) return respond(202, { syncing: true });
-                }
+                const synced = await prepare(
+                    `SELECT 1 FROM snapshots s, json_each(s.payload, '$.people') p
+                     WHERE s.device=? AND json_extract(p.value, '$.id')=?`, device, pending.subject
+                ).first();
+                if (!synced) return respond(202, { syncing: true });
                 const result = await DB.batch([
                     prepare(`INSERT INTO bindings(device, proof, subject, name)
                              SELECT device, proof, subject, name FROM pairing
                              WHERE device = ? AND id = ? AND proof = ? AND expires > ? AND subject IS NOT NULL
+                             AND EXISTS (SELECT 1 FROM snapshots s, json_each(s.payload, '$.people') p
+                                         WHERE s.device=pairing.device AND p.value ->> '$.id'=pairing.subject)
                              ON CONFLICT(device, proof) DO NOTHING`, device, id, digest, now),
                     prepare("SELECT name FROM bindings WHERE device = ? AND proof = ?", device, digest),
                     prepare("DELETE FROM pairing WHERE device = ? AND id = ? AND proof = ? AND subject IS NOT NULL", device, id, digest)
@@ -272,7 +286,7 @@ async function handlePairing(request, env, device, action) {
                 return respond(204);
             }
         }
-        if (action === "profile" || action === "push") {
+        if (["profile", "profile/card", "push"].includes(action)) {
             const proof = auth?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
             if (!proof) return respond(401, { error: "unauthorized" });
             const digest = await hash(proof);
@@ -293,6 +307,23 @@ async function handlePairing(request, env, device, action) {
                 return rows[1].results.length ? respond(204) : respond(401, { error: "unauthorized" });
             }
             if (action === "push") return respond(405, { error: "method_not_allowed" });
+            if (action === "profile/card") {
+                if (method !== "DELETE") return respond(405, { error: "method_not_allowed" });
+                const [requestDeletion, binding, box] = await DB.batch([
+                    prepare("INSERT INTO card_deletions(device, subject, queued_at) " +
+                            "SELECT b.device, b.subject, ? FROM bindings b JOIN snapshots s USING(device) " +
+                            "JOIN box_operation o USING(device) WHERE b.device=? AND b.proof=? AND o.card_deletion_supported=1 " +
+                            "AND NOT EXISTS (SELECT 1 FROM json_each(s.payload, '$.items') i " +
+                            "WHERE i.value ->> '$.borrowerID'=b.subject) " +
+                            "ON CONFLICT(device,subject) DO UPDATE SET queued_at=excluded.queued_at RETURNING subject", now, device, digest),
+                    prepare("SELECT 1 FROM bindings WHERE device=? AND proof=?", device, digest),
+                    prepare("SELECT card_deletion_supported FROM box_operation WHERE device=?", device)
+                ]);
+                if (!binding.results.length) return respond(401, { error: "card_removed" });
+                if (box.results[0]?.card_deletion_supported !== 1) return respond(412, { error: "deletion_firmware_required" });
+                if (!requestDeletion.results.length) return respond(409, { error: "card_has_loans" });
+                return respond(202);
+            }
             if (method === "DELETE") {
                 await prepare("DELETE FROM bindings WHERE device = ? AND proof = ?", device, digest).run();
                 return respond(204);
@@ -306,8 +337,10 @@ async function handlePairing(request, env, device, action) {
                 if (!snapshot.people) return respond(404, { error: "no_snapshot" });
                 const person = snapshot.people.find(entry => entry.id === binding.subject);
                 if (!person) return respond(401, { error: "card_removed" });
-                return respond(200, { name: person.name, quota: person.quota ?? null,
-                    items: snapshot.items.filter(item => item.borrowerID === person.id),
+                const deletion = await prepare("SELECT 1 FROM card_deletions WHERE device=? AND subject=?", device, person.id).first();
+                return respond(200, { name: person.name, quota: person.quota ?? null, deletionPending: Boolean(deletion),
+                    items: snapshot.items.filter(item => item.borrowerID === person.id)
+                        .map(({ borrowerID, ...item }) => item),
                     events: snapshot.events.filter(event => event.subject === person.id)
                         .map(({ subject, ...event }) => event) });
             }
@@ -366,10 +399,14 @@ export default {
             if (reading) {
                 const row = await DB.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(device).first();
                 if (!row) return respond(404, { error: "no_snapshot" });
-                const { people, activityIDs, ...snapshot } = JSON.parse(row.payload);
-                snapshot.items = snapshot.items.map(({ borrowerID, ...item }) => item);
-                snapshot.events = snapshot.events.map(({ subject, ...event }) => event);
-                return respond(200, snapshot);
+                const { syncedAt, items } = JSON.parse(row.payload);
+                const now = Math.floor(Date.now() / 1000);
+                return respond(200, { syncedAt, items: items.map(({ id, name, category, borrower, due, borrowed }) => {
+                    const isBorrowed = borrowed ?? Boolean(borrower);
+                    return { id, name, category, borrowed: isBorrowed,
+                        overdue: isBorrowed && due != null && due < now,
+                        borrower: isBorrowed ? "借用中" : null, due: null };
+                }), events: [] });
             }
             if (await saveSnapshot(DB, device, update.snapshot, update.activity)) {
                 ctx.waitUntil(sendActivityNotifications(env).catch(() => console.warn("Activity push will be retried")));

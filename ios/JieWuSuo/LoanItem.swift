@@ -7,6 +7,20 @@ struct LoanItem: Decodable, Identifiable {
     let borrower: String?
     let due: Date?
 
-    var isBorrowed: Bool { borrower != nil }
-    var isOverdue: Bool { isBorrowed && (due.map { $0 < .now } ?? false) }
+    let borrowed: Bool?
+    let overdue: Bool?
+
+    init(id: String, name: String, category: String, borrower: String?, due: Date?,
+         borrowed: Bool? = nil, overdue: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.borrower = borrower
+        self.due = due
+        self.borrowed = borrowed
+        self.overdue = overdue
+    }
+
+    var isBorrowed: Bool { borrowed ?? (borrower != nil) }
+    var isOverdue: Bool { isBorrowed && (overdue ?? (due.map { $0 < .now } ?? false)) }
 }

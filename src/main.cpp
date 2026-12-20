@@ -4,6 +4,9 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include <LittleFS.h>
+#include <esp_sntp.h>
+#include <esp_partition.h>
 #include <ArduinoJson.h>
 #include <time.h>
 #include <sys/time.h>
@@ -11,6 +14,7 @@
 #include <esp_system.h>
 #include <driver/gpio.h>
 #include <atomic>
+#include <freertos/semphr.h>
 #include "Config.h"
 #include "DoorMonitor.h"
 #include "Model.h"
@@ -23,7 +27,30 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0,U8X8_PIN_NONE,22,21);
 #include <MFRC522.h>
 MFRC522 reader(RFID_SS,RFID_RST);
 const IPAddress setupIp(192, 168, 4, 1);
-WebServer server(setupIp, 80);
+// Parse requests and send replies on a separate task. Only handlers use the state mutex.
+SemaphoreHandle_t stateLock=nullptr;
+std::atomic<bool> webNeedsStart{false};
+class BoxWebServer : public WebServer {
+ bool routeLocked=false;
+ void unlockRoute() { if(routeLocked){routeLocked=false;xSemaphoreGive(stateLock);} }
+ protected:
+ size_t _currentClientWrite(const char* bytes,size_t length) override {
+   unlockRoute();
+   return WebServer::_currentClientWrite(bytes,length);
+ }
+ public:
+ using WebServer::WebServer;
+ bool route(std::function<bool()> next) {
+   if(xSemaphoreTake(stateLock,pdMS_TO_TICKS(200))!=pdTRUE){
+     send(503,"text/plain","Device busy");return true;
+   }
+   routeLocked=true;
+   const bool handled=next();
+   unlockRoute();
+   return handled;
+ }
+};
+BoxWebServer server(setupIp, 80);
 Preferences prefs;
 Preferences networkPrefs;
 struct WiFiCredentials {
@@ -47,8 +74,10 @@ uint32_t wifiPhaseAt = 0;
 uint32_t apRetryAt = 0;
 const char* wifiMessage = "請選擇借還箱要連線的 2.4 GHz Wi-Fi。";
 Model model;
-struct Event { std::string action,user,item; int64_t at; uint32_t uptime; std::string id,userUid; };
+struct Event { std::string action,user,item; int64_t at; uint32_t uptime; std::string id,userUid,issue; };
 std::vector<Event> events;
+String inventoryCache;
+bool inventoryCacheDirty=true;
 std::string newEventId() {
  char id[33];
  snprintf(id,sizeof(id),"%08lx%08lx%08lx%08lx",
@@ -58,6 +87,8 @@ std::string newEventId() {
 }
 String status="READY", activeUid, lastUid, lastScanUid, line;
 bool returning=false, readerOk=false, storageOk=false;
+std::atomic<bool> ntpReady{false};
+uint32_t nextReaderRetry = 0;
 bool relayConfigured = false;
 DoorMonitor door;
 bool relayActiveLow = false;
@@ -114,27 +145,39 @@ bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!
 bool validText(const String& s){if(s.length()<1||s.length()>48)return false;for(char c:s)if(static_cast<unsigned char>(c)<32)return false;return true;}
 bool readLoanHours(JsonObjectConst person, int& hours) {
   const JsonVariantConst value = person["loanHours"];
-  hours = DEFAULT_LOAN_HOURS;
-  if (person.containsKey("loanHours")) {
-    if (!value.is<int>()) return false;
-    hours = value.as<int>();
-  }
+  if (value.isNull()) { hours=DEFAULT_LOAN_HOURS; return true; }
+  if (!value.is<int>()) return false;
+  hours=value.as<int>();
   return validLoanHours(hours);
 }
-void encode(JsonDocument& d){
+void encode(JsonDocument& d, bool internal = false){
  d["version"]=1; JsonArray ps=d["people"].to<JsonArray>();
- for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanHours"]=p.loanHours;}
+ for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanHours"]=p.loanHours;if(internal && !p.issue.empty())o["issue"]=p.issue;}
  JsonArray is=d["items"].to<JsonArray>();
- for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;}
+ for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;if(internal && !i.due && i.pendingHours)o["pendingHours"]=i.pendingHours;}
  JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;
-  if(!e.id.empty()){o["eventId"]=e.id;o["userUid"]=e.userUid;}
+  if(!e.id.empty()){o["eventId"]=e.id;o["userUid"]=e.userUid;if(internal && !e.issue.empty())o["issue"]=e.issue;}
  }
 }
+constexpr char STATE_PATH[] = "/lending-v2.json";
+constexpr char NEXT_STATE_PATH[] = "/lending-v2.tmp";
+constexpr size_t MAX_STATE_BYTES = 32768;
 bool save(){
  if(!storageOk)return false;
- JsonDocument d;encode(d);String s;
- if(d.overflowed() || serializeJson(d,s)!=measureJson(d) || prefs.putString("state",s)!=s.length())return false;
+ JsonDocument d;encode(d,true);
+ const size_t size = measureJson(d);
+ if(d.overflowed() || size > MAX_STATE_BYTES)return false;
+ File next = LittleFS.open(NEXT_STATE_PATH, "w");
+ if(!next)return false;
+ const size_t written = serializeJson(d,next);
+ next.close();
+ if(written != size)return false;
+ next = LittleFS.open(NEXT_STATE_PATH, "r");
+ const bool complete = next && next.size() == size;
+ next.close();
+ if(!complete || !LittleFS.rename(NEXT_STATE_PATH, STATE_PATH))return false;
  cloudDirty=true;
+ inventoryCacheDirty=true;
  return true;
 }
 void updateCloud(){
@@ -143,26 +186,36 @@ void updateCloud(){
  const uint32_t elapsed=now-cloudQueuedAt;
  if(elapsed<CLOUD_QUEUE_RETRY_MS || (!cloudDirty && elapsed<CLOUD_REFRESH_MS))return;
  cloudQueuedAt=now;
- JsonDocument d;encode(d);d["activityVersion"]=1;String payload;
+ JsonDocument d;encode(d,true);d["activityVersion"]=1;d["issuanceVersion"]=1;String payload;
  if(!d.overflowed() && serializeJson(d,payload)==measureJson(d) && CloudSync::enqueue(std::move(payload)))cloudDirty=false;
 }
 bool load(){
- if(!prefs.isKey("state"))return true;
- String s=prefs.getString("state","");JsonDocument d;
- if(deserializeJson(d,s)||d["version"].as<int>()!=1||!d["people"].is<JsonArray>()||!d["items"].is<JsonArray>()||!d["events"].is<JsonArray>())return false;
+ const bool current = LittleFS.exists(STATE_PATH);
+ if(!current && !prefs.isKey("state"))return true;
+ JsonDocument d;
+ if (current) {
+  File state = LittleFS.open(STATE_PATH, "r");
+  if(!state || state.size()>MAX_STATE_BYTES || deserializeJson(d,state))return false;
+ } else if(deserializeJson(d,prefs.getString("state","")))return false;
+ if(d["version"].as<int>()!=1||!d["people"].is<JsonArray>()||!d["items"].is<JsonArray>()||!d["events"].is<JsonArray>())return false;
  Model next;
  for(JsonObject o:d["people"].as<JsonArray>()){
   String uid=o["uid"].as<String>(), name=o["name"].as<String>();int quota=o["quota"]|0;
   int hours;
-  if(!validUid(uid)||!validText(name)||!readLoanHours(o,hours)||!next.addPerson({uid.c_str(),name.c_str(),quota,hours}))return false;
+  if(!validUid(uid)||!validText(name)||!readLoanHours(o,hours)||!next.addPerson({uid.c_str(),name.c_str(),quota,hours,o["issue"] | ""}))return false;
  }
  for(JsonObject o:d["items"].as<JsonArray>()){
   String uid=o["uid"].as<String>(),name=o["name"].as<String>(),cat=o["category"].as<String>(),owner=o["borrower"].as<String>();int64_t due=o["due"].as<int64_t>();
   if(!validUid(uid)||!validText(name)||!validText(cat)||(!owner.isEmpty()&&next.person(owner.c_str())<0)||due<0||!next.addItem({uid.c_str(),name.c_str(),cat.c_str(),owner.c_str(),due}))return false;
+  const int ownerIndex=next.person(owner.c_str());
+  const int pending=o["pendingHours"] | (!due && ownerIndex>=0 ? next.people[ownerIndex].loanHours : 0);
+  if(pending && (!validLoanHours(pending) || owner.isEmpty() || due))return false;
+  next.items.back().pendingHours=pending;
  }
  if(d["events"].size()>20)return false;
- for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>(),o["eventId"] | "",o["userUid"] | ""});
- model=next;return true;
+ for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>(),o["eventId"] | "",o["userUid"] | "",o["issue"] | ""});
+ model=std::move(next);
+ return current || save();
 }
 void setLockOutput(bool on) {
   if (lockTimer) digitalWrite(RELAY_PIN, on != relayActiveLow ? HIGH : LOW);
@@ -361,9 +414,20 @@ void resetIdleMessage() {
 void updateCloudOperation() {
   if (!cloudEnabled) return;
   static CloudSync::OperationState state{};
+  CloudSync::ModeCommand deletion{};
+  if(storageOk && activeUid.isEmpty() && !doorBusy() && !relayOn.load() && CloudSync::takeCardDeletion(deletion)) {
+    for(auto person=model.people.begin();person!=model.people.end();++person) {
+      if(!CloudSync::matchesSubject(deletion,person->uid,person->issue) || model.borrowed(person->uid)>0)continue;
+      const auto index=person-model.people.begin();
+      Person copy=std::move(*person);
+      model.people.erase(person);
+      if(!save()) model.people.insert(model.people.begin()+index,std::move(copy));
+      break;
+    }
+  }
   CloudSync::ModeCommand command{};
   bool changed = false;
-  if (CloudSync::takeModeCommand(command) && epochNow() > 0 && epochNow() < command.expires &&
+  if (CloudSync::takeModeCommand(command) && command.id[0] && epochNow() > 0 && epochNow() < command.expires &&
       strcmp(command.id, state.ack) != 0) {
     state.applied = readerOk && storageOk && !doorBusy() && activeUid.isEmpty() && !relayOn.load() &&
                     !captureArmed && !CloudSync::pairingActive();
@@ -402,12 +466,13 @@ void registerCloudCard(const CloudSync::Pairing& pairing, const String& uid) {
   if (model.item(uid.c_str()) >= 0) error = "item_card";
   else if (model.person(uid.c_str()) >= 0) error = "already_registered";
   else if (!validUid(uid) || !validText(name)) error = "save_failed";
-  else if (!model.addPerson({uid.c_str(), name})) error = "capacity";
+  else if (!model.addPerson({uid.c_str(), name, 3, DEFAULT_LOAN_HOURS, newEventId()})) error = "capacity";
   else if (!save()) {
     model.people.pop_back();
     error = "save_failed";
   }
-  if (CloudSync::submitCard(pairing, uid, name, error) && !error) {
+  const char* issue = error ? "" : model.people.back().issue.c_str();
+  if (CloudSync::submitCard(pairing, uid, name, issue, error) && !error) {
     startSuccessFlash();
     announce("PAIRING_CARD_SENT");
   }
@@ -440,7 +505,7 @@ void scan(const String& uid){
  if(activeUid.isEmpty() && !doorBusy() && !relayOn.load() && CloudSync::readPairing(pairing)){
   if(pairing.registrationName[0]){registerCloudCard(pairing,uid);return;}
   if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
-  if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str())){
+  if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str(),model.people[p].issue.c_str())){
    startSuccessFlash();
    announce("PAIRING_CARD_SENT");
   }
@@ -461,13 +526,21 @@ void scan(const String& uid){
  if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
  if(activeUid.isEmpty()){announce("NO_USER");return;}
  if(waitingForDoor)return;
- Model before=model;auto priorEvents=events;
- std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
+  const size_t itemIndex = model.item(uid.c_str());
+  const Item previous = model.items[itemIndex];
+  std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
  if(result=="BORROWED"||result=="RETURNED"){
   int pi=model.person(activeUid.c_str()),ii=model.item(uid.c_str());
-  if(events.size()>=20)events.erase(events.begin());
-  events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000,newEventId(),activeUid.c_str()});
-  if(!save()){model=before;events=priorEvents;announce("SAVE_FAILED");return;}
+   Event oldest{};
+   const bool full = events.size() >= 20;
+   if(full){oldest=std::move(events.front());events.erase(events.begin());}
+   events.push_back({result,model.people[pi].name,model.items[ii].name,epochNow(),millis()/1000,newEventId(),activeUid.c_str(),model.people[pi].issue});
+   if(!save()){
+     model.items[itemIndex]=previous;
+     events.pop_back();
+     if(full)events.insert(events.begin(),std::move(oldest));
+     announce("SAVE_FAILED");return;
+   }
   activeUid=""; // inventory completion does not extend the unlock window
   startSuccessFlash();
  }
@@ -478,6 +551,7 @@ void initializeReader() {
   delay(50);
   const byte version = reader.PCD_ReadRegister(MFRC522::VersionReg);
   readerOk = version != 0 && version != 0xFF;
+  nextReaderRetry=millis()+3000;
   Serial.printf("RC522 version: 0x%02X (%s)\n", version, readerOk ? "detected" : "NOT detected");
 }
 void resetReader() {
@@ -491,7 +565,10 @@ void resetReader() {
 }
 bool recoverReaderAfterRelaySwitch() {
   if (relayReleased.exchange(false)) scheduleReaderRecovery(true);
-  if (!readerRecoveryPending) return false;
+  if (!readerRecoveryPending) {
+    if (!readerOk && !relayOn.load() && int32_t(millis()-nextReaderRetry)>=0) resetReader();
+    return false;
+  }
   if (uint32_t(millis() - readerRecoveryAt) >= READER_SETTLE_MS) {
     readerRecoveryPending = false;
     Serial.println(recoveringAfterRelease ? "RFID_AUTO_RESET: relay released"
@@ -516,7 +593,7 @@ void startSetupAp() {
     return;
   }
   setupApOn = true;
-  server.begin();
+  webNeedsStart.store(true);
   Serial.println("WIFI_SETUP: http://" + setupIp.toString());
 }
 void queueWiFiJoin(const WiFiCredentials& network, bool saveOnSuccess) {
@@ -555,6 +632,7 @@ void updateWiFi() {
         wifiPhase = WiFiPhase::Connected;
         wifiPhaseAt = now;
         wifiMessage = "Wi-Fi 已連線。箱上操作面板可繼續使用本機熱點。";
+        sntp_set_time_sync_notification_cb([](timeval*) { ntpReady.store(true); });
         configTime(0, 0, "time.google.com", "pool.ntp.org");
         cloudDirty = true;
         Serial.println("WIFI_CONNECTED: " + WiFi.localIP().toString());
@@ -634,7 +712,7 @@ void serialCommand(const String& input){
  if(cmd=="user"){
   int hours;
   if(!readLoanHours(d.as<JsonObjectConst>(),hours)){Serial.println("ERROR: loanHours must be an integer from 1 to 8760");return;}
-  ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3,hours});
+  ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3,hours,newEventId()});
  }
  else {String cat=d["category"].as<String>();if(validText(cat))ok=model.addItem({uid.c_str(),name.c_str(),cat.c_str(),"",0});}
  if(!ok){Serial.println("ERROR: duplicate UID, invalid quota/category or capacity reached");return;}
@@ -869,6 +947,7 @@ void manageRegisteredCard() {
           return;
         }
         item.due = due;
+        item.pendingHours = 0;
       }
       item.name = name.c_str();
       item.category = category.c_str();
@@ -886,7 +965,7 @@ void manageRegisteredCard() {
       return;
     }
     if (adding) {
-      if (!model.addPerson({uid.c_str(), name.c_str(), static_cast<int>(quota), static_cast<int>(loanHours)})) {
+      if (!model.addPerson({uid.c_str(), name.c_str(), static_cast<int>(quota), static_cast<int>(loanHours), newEventId()})) {
         sendCardEditResult(409, "使用者卡已達 20 張上限。");
         return;
       }
@@ -905,6 +984,97 @@ void manageRegisteredCard() {
   sendCardEditResult(200, adding ? "卡片已新增。" : "已儲存。");
 }
 
+void repairOfflineLoanDueDates() {
+ if(!storageOk || !epochNow())return;
+ static uint32_t lastAttempt=millis()-5000;
+ if(millis()-lastAttempt<5000)return;
+ lastAttempt=millis();
+ std::vector<size_t> repaired;
+ for(size_t i=0; i<model.items.size(); ++i) {
+   Item& item=model.items[i];
+   if(!item.borrower.empty() && !item.due && item.pendingHours>0) {
+     item.due=epochNow()+int64_t(item.pendingHours)*3600;
+     repaired.push_back(i);
+   }
+ }
+ if(repaired.empty())return;
+ // The on-disk representation only needs either an absolute due date or a pending duration.
+ if(save()) {
+   for(size_t i:repaired)model.items[i].pendingHours=0;
+ } else {
+   for(size_t i:repaired)model.items[i].due=0;
+ }
+}
+bool partitionIsBlank(const esp_partition_t* partition) {
+ uint8_t readback[512];
+ for(size_t offset=0; offset<partition->size; offset+=sizeof(readback)) {
+   const size_t count=std::min(sizeof(readback),static_cast<size_t>(partition->size)-offset);
+   if(esp_partition_read(partition,offset,readback,count)!=ESP_OK) return false;
+   for(size_t i=0;i<count;++i) if(readback[i]!=0xFF) return false;
+ }
+ return true;
+}
+bool mountLendingStorage() {
+ if (!LittleFS.begin(false, "/littlefs", 5, "spiffs")) {
+   if (prefs.isKey("fs_started")) return false;
+   const esp_partition_t* partition=esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "spiffs");
+   if (!partition || !partitionIsBlank(partition) || !LittleFS.begin(true, "/littlefs", 5, "spiffs")) return false;
+ }
+ return prefs.isKey("fs_started") || prefs.putBool("fs_started", true) == 1;
+}
+void sendBoxState(bool summary) {
+ if(!allowBrowserOrigin())return;
+ JsonDocument d;
+ if(summary) {
+   JsonArray items=d["items"].to<JsonArray>();
+   const int64_t now=epochNow();
+   for(const auto& item:model.items) {
+     auto row=items.add<JsonObject>();
+     row["name"]=item.name;row["category"]=item.category;
+     row["borrowed"]=!item.borrower.empty();
+     row["overdue"]=!item.borrower.empty() && item.due && now>item.due;
+   }
+   d["version"]=1;d["summary"]=true;
+ }
+ d["dashboardCors"]=true;d["status"]=displayedStatus();
+ d["returning"]=returning;
+ d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();
+ if(DOOR_SENSOR_ENABLED)d["doorOpen"]=door.isOpen();
+ d["doorRemainingMs"]=doorRemainingMs();d["sessionRemainingMs"]=sessionRemainingMs();
+ if(!summary) {
+   d["lastUid"]=lastUid;d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;
+   d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;
+   const int person=model.person(activeUid.c_str());d["activeName"]=person>=0?model.people[person].name:"";
+   if(inventoryCacheDirty){
+     JsonDocument inventory;encode(inventory);
+     String encoded;
+     if(inventory.overflowed() || serializeJson(inventory,encoded)!=measureJson(inventory)){
+       server.send(503,"text/plain","Inventory unavailable");return;
+     }
+     inventoryCache=std::move(encoded);inventoryCacheDirty=false;
+   }
+ }
+ String out;
+ if(d.overflowed() || serializeJson(d,out)!=measureJson(d)){server.send(503,"text/plain","State unavailable");return;}
+ if(!summary){
+   out.remove(0,1);
+   String response;
+   if(!response.reserve(inventoryCache.length()+out.length())){server.send(503,"text/plain","Inventory unavailable");return;}
+   response=inventoryCache;
+   response.setCharAt(response.length()-1,',');
+   response+=out;
+   out=std::move(response);
+ }
+ server.sendHeader("Cache-Control","no-store");
+ server.send(200,"application/json; charset=utf-8",out);
+}
+void runWeb(void*) {
+ for(;;){
+   if(webNeedsStart.exchange(false))server.begin();
+   server.handleClient();
+   vTaskDelay(pdMS_TO_TICKS(5)+1);
+ }
+}
 void setup(){
  // Leave GPIO26 as an input until a trigger has been selected.
  pinMode(RELAY_PIN,INPUT);
@@ -921,7 +1091,9 @@ void setup(){
    if(esp_timer_create(&args,&buzzerTimer)!=ESP_OK){buzzerTimer=nullptr;Serial.println("ERROR: buzzer timer unavailable; buzzer disabled");}
   }
  }
- storageOk=prefs.begin("rfidbox",false);if(storageOk)storageOk=load();if(!storageOk)announce("STORAGE_ERROR");
+ storageOk=prefs.begin("rfidbox",false) && mountLendingStorage();
+ if(storageOk)storageOk=load();
+ if(!storageOk)announce("STORAGE_ERROR");
  if (storageOk) {
    const uint16_t count = prefs.getUShort("pixel_count", STATUS_PIXEL_COUNT);
    if (count > 0 && count <= MAX_STATUS_PIXELS) savedPixelCount = count;
@@ -968,13 +1140,19 @@ void setup(){
  server.on("/api/admin/card", HTTP_POST, manageRegisteredCard);
  server.on("/api/admin/capture", HTTP_POST, handleCardCapture);
  server.on("/api/admin/strip", HTTP_POST, savePixelCount);
- server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=displayedStatus();d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();if(DOOR_SENSOR_ENABLED)d["doorOpen"]=door.isOpen();d["doorRemainingMs"]=doorRemainingMs();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";d["sessionRemainingMs"]=sessionRemainingMs();d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/api/state",HTTP_GET,[]{sendBoxState(false);});
+ server.on("/api/summary",HTTP_GET,[]{sendBoxState(true);});
  server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}if(doorBusy()){server.send(409,"text/plain","請先關門並解除警報");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
- server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}const bool automatic=server.arg("automatic")=="1";if(automatic && (!activeUid.isEmpty() || relayOn.load() || captureRemainingMs())){server.send(409,"text/plain","Device busy");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;if(settimeofday(&tv,nullptr)!=0){server.send(500,"text/plain","Clock update failed");return;}if(!automatic)announce("CLOCK_SET");server.send(200,"text/plain","OK");});
- const char* apiPaths[]={"/api/state","/mode","/cancel","/clock"};
+ server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}const bool automatic=server.arg("automatic")=="1";if(ntpReady.load() || (automatic && epochNow())){server.send(200,"text/plain","OK");return;}if(automatic && (!activeUid.isEmpty() || relayOn.load() || captureRemainingMs())){server.send(409,"text/plain","Device busy");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;if(settimeofday(&tv,nullptr)!=0){server.send(500,"text/plain","Clock update failed");return;}if(!automatic)announce("CLOCK_SET");server.send(200,"text/plain","OK");});
+ const char* apiPaths[]={"/api/state","/api/summary","/mode","/cancel","/clock"};
  for(const char* path:apiPaths)server.on(path,HTTP_OPTIONS,[]{if(allowBrowserOrigin())server.send(204,"text/plain","");});
  server.onNotFound([]{server.send(404,"text/plain","Not found");});
+ stateLock=xSemaphoreCreateMutex();
+ if(stateLock){
+   server.addMiddleware([](WebServer&, std::function<bool()> next){return server.route(next);});
+   if(xTaskCreate(runWeb,"box-http",8192,nullptr,1,nullptr)!=pdPASS)Serial.println("ERROR: HTTP task unavailable");
+ }
  networkPrefsOk = networkPrefs.begin("rfidnet", false);
  cloudEnabled = CloudSync::begin();
  WiFi.persistent(false);
@@ -991,15 +1169,14 @@ void setup(){
  Serial.println("Ready. Manage cards with newline-delimited JSON over USB.");
 }
 void loop(){
+ if(stateLock)xSemaphoreTake(stateLock,portMAX_DELAY);
  updateDoor();
  updateWiFi();
+ repairOfflineLoanDueDates();
  updateCloud();
  expireSession();
  resetIdleMessage();
  updateStatusLeds();
- server.handleClient();
- updateDoor();
- expireSession();
  for (uint16_t count = 0; count < 128 && Serial.available(); ++count) {
   char c=Serial.read();if(c=='\r')continue;
   static bool discard=false;
@@ -1030,4 +1207,6 @@ void loop(){
   oled.drawStr(0,63,activeUid.isEmpty()?"Scan user card":"Scan item");oled.sendBuffer();
  }
 #endif
+ if(stateLock)xSemaphoreGive(stateLock);
+ delay(1);
 }

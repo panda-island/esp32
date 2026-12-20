@@ -9,12 +9,15 @@ final class LendingStore {
     private(set) var errorMessage: String?
     private(set) var isRefreshing = false
     private(set) var profile: LoanProfile?
+    private(set) var profileIsStale = false
     private(set) var isBound = false
     private(set) var pairing: CardPairing?
     private(set) var pairingReady = false
     private(set) var isRegisteringCard = false
     private(set) var registrationSyncing = false
     private(set) var isUnbinding = false
+    private(set) var isDeletingCard = false
+    private(set) var deletionPending = false
     private(set) var accountError: String?
     private(set) var remindersAllowed = false
     private(set) var hasAccess = false
@@ -33,6 +36,7 @@ final class LendingStore {
     @ObservationIgnored private var modeRequestDeadline: ContinuousClock.Instant?
     #if RFID_REMOTE_PUSH
     private var uploadedPushToken: String?
+    var pushRegistered: Bool { uploadedPushToken != nil }
     @ObservationIgnored private var uploadingPushToken = false
 
     func uploadPushRegistration() async {
@@ -70,6 +74,11 @@ final class LendingStore {
             try? await reminders.requestOnFirstLaunch()
             requestingPermission = false
             remindersAllowed = await reminders.isAllowed()
+        }
+        if !remindersAllowed {
+            #if RFID_REMOTE_PUSH
+            uploadedPushToken = nil
+            #endif
         }
         registerForPushIfAllowed()
     }
@@ -171,6 +180,19 @@ final class LendingStore {
         }
     }
 
+    func deleteCard() async {
+        guard let connection, isBound, !isUnbinding, !isDeletingCard else { return }
+        isDeletingCard = true
+        defer { isDeletingCard = false }
+        do {
+            try await client.deleteCard(connection, proof: ReadToken.load(binding: true))
+            deletionPending = true
+            accountError = nil
+        } catch {
+            accountError = (error as? ConnectionError)?.errorDescription ?? "暫時無法送出刪除申請。"
+        }
+    }
+
     func enableReminders() async -> Bool {
         remindersAllowed = (try? await reminders.requestPermission()) ?? false
         registerForPushIfAllowed()
@@ -250,6 +272,8 @@ final class LendingStore {
         uploadedPushToken = nil
         #endif
         profile = nil
+        profileIsStale = false
+        deletionPending = false
         accountError = nil
         reminders.cancel()
     }
@@ -264,12 +288,15 @@ final class LendingStore {
             let latest = try await client.profile(connection, proof: proof)
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
             profile = latest
+            deletionPending = latest?.deletionPending == true
+            profileIsStale = false
             accountError = nil
             #if !RFID_REMOTE_PUSH
             if let latest { try await reminders.update(for: latest.items) }
             #endif
         } catch {
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
+            profileIsStale = profile != nil
             if case ConnectionError.cardRemoved = error {
                 try? clearBinding()
             }

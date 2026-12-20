@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <string>
 #include "Config.h"
 
 namespace CloudSync {
@@ -14,6 +15,7 @@ struct ModeCommand {
   char id[33];
   bool returning;
   uint32_t expires;
+  char subject[65];
 };
 
 struct OperationState {
@@ -40,6 +42,7 @@ struct OperationState {
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <new>
+#include <mbedtls/md.h>
 #include <time.h>
 #include <utility>
 
@@ -49,6 +52,7 @@ struct Card {
   char id[33];
   char uid[21];
   char name[49];
+  char issue[33];
   const char* error;
   bool registration;
 };
@@ -57,6 +61,7 @@ static QueueHandle_t pairingCard = nullptr;
 static char submittedPairing[33]{};
 static QueueHandle_t operationState = nullptr;
 static QueueHandle_t operationCommand = nullptr;
+static QueueHandle_t cardDeletion = nullptr;
 static String pairingURL;
 static String operationURL;
 
@@ -76,7 +81,7 @@ static int request(const String& url, const String* payload, String* response = 
   http.addHeader("Authorization", String("Bearer ") + RFID_CLOUD_WRITE_TOKEN);
   if (payload) http.addHeader("Content-Type", "application/json");
   const int code = payload ? http.PUT(*payload) : http.GET();
-  if (response && code == 200 && http.getSize() >= 0 && http.getSize() <= 384) *response = http.getString();
+  if (response && code == 200 && http.getSize() >= 0 && http.getSize() <= 512) *response = http.getString();
   http.end();
   return code;
 }
@@ -117,6 +122,8 @@ static void pollOperation(const OperationState& state) {
   document["status"] = state.status;
   document["remaining"] = remaining;
   document["canRegister"] = state.canRegister;
+  document["registrationSupported"] = true;
+  document["cardDeletionSupported"] = true;
   if (state.doorCounting) {
     const uint32_t age = millis() - state.doorOpenedAt;
     document["doorRemaining"] = age < DOOR_OPEN_MS ? (DOOR_OPEN_MS - age + 999) / 1000 : 0;
@@ -134,13 +141,16 @@ static void pollOperation(const OperationState& state) {
     updatePairing(document["pairing"]);
     const char* id = document["command"]["id"] | "";
     const char* mode = document["command"]["mode"] | "";
+    ModeCommand command{};
     if (validID(id) && (strcmp(mode, "return") == 0 || strcmp(mode, "borrow") == 0)) {
-      ModeCommand command{};
       memcpy(command.id, id, sizeof(command.id));
       command.returning = strcmp(mode, "return") == 0;
       command.expires = document["command"]["expires"] | uint32_t(0);
-      xQueueOverwrite(operationCommand, &command);
     }
+    xQueueOverwrite(operationCommand, &command);
+    ModeCommand deletion{};
+    strlcpy(deletion.subject, document["deletion"] | "", sizeof(deletion.subject));
+    xQueueOverwrite(cardDeletion,&deletion);
   } else if (code == 404) {
     const int legacy = request(pairingURL + "/active", nullptr, &response);
     if (legacy == 204 || (legacy == 200 && !deserializeJson(document, response))) {
@@ -173,6 +183,7 @@ static void worker(void*) {
       } else {
         document["uid"] = card.uid;
         document["name"] = card.name;
+        if (card.issue[0]) document["issue"] = card.issue;
         if (card.registration) document["registration"] = true;
       }
       String body;
@@ -227,18 +238,21 @@ static bool begin() {
   pairingCard = xQueueCreate(1, sizeof(Card));
   operationState = xQueueCreate(1, sizeof(OperationState));
   operationCommand = xQueueCreate(1, sizeof(ModeCommand));
-  if (!pending || !pairingState || !pairingCard || !operationState || !operationCommand ||
+  cardDeletion = xQueueCreate(1, sizeof(ModeCommand));
+  if (!pending || !pairingState || !pairingCard || !operationState || !operationCommand || !cardDeletion ||
       xTaskCreate(worker, "rfid-cloud", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
     if (pending) vQueueDelete(pending);
     if (pairingState) vQueueDelete(pairingState);
     if (pairingCard) vQueueDelete(pairingCard);
     if (operationState) vQueueDelete(operationState);
     if (operationCommand) vQueueDelete(operationCommand);
+    if (cardDeletion) vQueueDelete(cardDeletion);
     pending = nullptr;
     pairingState = nullptr;
     pairingCard = nullptr;
     operationState = nullptr;
     operationCommand = nullptr;
+    cardDeletion = nullptr;
     return false;
   }
   return true;
@@ -258,16 +272,35 @@ static bool canSubmitCard(const Pairing& attempt) {
   return strcmp(submittedPairing, attempt.id) != 0 && uxQueueSpacesAvailable(pairingCard) > 0;
 }
 
-static bool submitCard(const Pairing& attempt, const String& uid, const char* name, const char* error = nullptr) {
+static bool submitCard(const Pairing& attempt, const String& uid, const char* name, const char* issue, const char* error = nullptr) {
   if (!canSubmitCard(attempt)) return false;
   Card card{};
   memcpy(card.id, attempt.id, sizeof(card.id));
   strlcpy(card.uid, uid.c_str(), sizeof(card.uid));
   strlcpy(card.name, name, sizeof(card.name));
+  strlcpy(card.issue, issue, sizeof(card.issue));
   card.error = error;
   card.registration = attempt.registrationName[0] != '\0';
   if (xQueueSend(pairingCard, &card, 0) != pdTRUE) return false;
   memcpy(submittedPairing, attempt.id, sizeof(submittedPairing));
+  return true;
+}
+
+static bool takeCardDeletion(ModeCommand& identity) {
+  return cardDeletion && xQueueReceive(cardDeletion,&identity,0)==pdTRUE && identity.subject[0];
+}
+
+static bool matchesSubject(const ModeCommand& mode, const std::string& uid, const std::string& issue) {
+  const std::string identity = issue.empty() ? uid : uid + ":" + issue;
+  const auto* algorithm = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  unsigned char mac[32];
+  const auto* token = reinterpret_cast<const unsigned char*>(RFID_CLOUD_WRITE_TOKEN);
+  if (mbedtls_md_hmac(algorithm, token, strlen(RFID_CLOUD_WRITE_TOKEN),
+      reinterpret_cast<const unsigned char*>(identity.data()), identity.size(), mac) != 0) return false;
+  constexpr char hex[] = "0123456789abcdef";
+  for (size_t i=0; i<sizeof(mac); ++i) {
+    if (mode.subject[i*2]!=hex[mac[i]>>4] || mode.subject[i*2+1]!=hex[mac[i]&15]) return false;
+  }
   return true;
 }
 
@@ -285,11 +318,13 @@ static bool enqueue(String&& payload) {
 #else
 namespace CloudSync {
 inline bool begin() { return false; }
+inline bool takeCardDeletion(ModeCommand&) { return false; }
+inline bool matchesSubject(const ModeCommand&, const std::string&, const std::string&) { return false; }
 inline bool enqueue(String&&) { return false; }
 inline bool pairingActive() { return false; }
 inline bool readPairing(Pairing&) { return false; }
 inline bool canSubmitCard(const Pairing&) { return false; }
-inline bool submitCard(const Pairing&, const String&, const char*, const char* = nullptr) { return false; }
+inline bool submitCard(const Pairing&, const String&, const char*, const char*, const char* = nullptr) { return false; }
 inline void reportOperation(const OperationState&) {}
 inline bool takeModeCommand(ModeCommand&) { return false; }
 }

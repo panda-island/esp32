@@ -479,7 +479,7 @@ async function refreshAndSyncClock() {
   const now = performance.now();
   if (lastClockOk && !data.clockOk) nextAutoClockAt = now;
   lastClockOk = data.clockOk;
-  if (pending || data.sessionRemainingMs > 0 || data.unlockOutput ||
+  if (data.clockOk || pending || data.sessionRemainingMs > 0 || data.unlockOutput ||
       data.captureRemainingMs > 0 || now < nextAutoClockAt) return;
   try {
     await sendClock(true);

@@ -9,6 +9,9 @@ struct MyLoansView: View {
         NavigationStack {
             LendingPage(title: "我的借用") {
                 if let profile = store.profile {
+                    if store.profileIsStale {
+                        LendingCard { Label("更新失敗，以下為上次同步的資料", systemImage: "wifi.exclamationmark") }
+                    }
                     LendingSection(title: "借用額度") {
                         LendingCard {
                             VStack(alignment: .leading, spacing: 8) {
@@ -83,6 +86,7 @@ struct MyLoansView: View {
 struct AccountView: View {
     let store: LendingStore
     @State private var confirmUnbind = false
+    @State private var confirmDeletion = false
     @State private var showRegistration = false
     @State private var registrationName = ""
 
@@ -120,7 +124,9 @@ struct AccountView: View {
                                     .buttonStyle(LendingActionStyle())
                                 }
                                 #if RFID_REMOTE_PUSH
-                                Text("借出或歸還成功後會收到通知，物品到期前約一天也會提醒。")
+                                Text(store.remindersAllowed && !store.pushRegistered
+                                     ? "正在等候通知服務註冊，App 會自動重試。"
+                                     : "借出或歸還成功後會收到通知，物品到期前約一天也會提醒。")
                                     .foregroundStyle(.secondary)
                                 #else
                                 Text("同步後，會在到期前一天提醒。距到期不足一天時，會在同步後提醒。")
@@ -143,6 +149,11 @@ struct AccountView: View {
             }
             .refreshable { await store.refresh() }
             .sheet(isPresented: $showRegistration) { registrationForm }
+            .confirmationDialog("刪除使用者卡？", isPresented: $confirmDeletion, titleVisibility: .visible) {
+                Button("刪除使用者卡", role: .destructive) { Task { await store.deleteCard() } }
+            } message: {
+                Text("借還箱收到申請後會停用這張卡，並取消所有手機綁定。有未歸還物品時須先歸還。已完成的借還紀錄會依隱私政策保留。")
+            }
             .confirmationDialog("取消綁定使用者卡？", isPresented: $confirmUnbind, titleVisibility: .visible) {
                 Button("取消綁定", role: .destructive) { Task { await store.unbind() } }
                 Button("保留綁定", role: .cancel) {}
@@ -156,6 +167,13 @@ struct AccountView: View {
         if store.isBound {
             Label(store.profile?.name ?? "已綁定使用者卡", systemImage: "person.crop.circle.badge.checkmark")
                 .font(.headline)
+            if store.deletionPending {
+                Label("等候借還箱刪除使用者卡", systemImage: "clock")
+            } else {
+                Button("刪除使用者卡", role: .destructive) { confirmDeletion = true }
+                    .buttonStyle(LendingActionStyle())
+                    .disabled(store.isDeletingCard)
+            }
             Button("取消綁定", role: .destructive) { confirmUnbind = true }
                 .buttonStyle(LendingActionStyle())
                 .foregroundStyle(.red)

@@ -1,5 +1,6 @@
 import http.client
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -44,6 +45,11 @@ class CloudAPITest(unittest.TestCase):
         finally:
             client.close()
 
+    def test_slow_request_does_not_block_health(self):
+        with socket.create_connection(self.server.server_address, timeout=2) as client:
+            client.sendall(b"GET /health HTTP/1.0\r\nHost: ")
+            self.assertEqual(self.request("GET", route="/health"), (200, {"ok": True}))
+
     def test_permissions_and_persistent_snapshot(self):
         payload = {
             "version": 1,
@@ -65,9 +71,10 @@ class CloudAPITest(unittest.TestCase):
         self.start_server()
         status, snapshot = self.request("GET", self.read_key)
         self.assertEqual(status, 200)
-        self.assertEqual(snapshot["items"][0]["borrower"], "測試使用者")
-        self.assertEqual(snapshot["events"][0]["action"], "BORROWED")
-        self.assertIsNone(snapshot["events"][1]["at"])
+        self.assertTrue(snapshot["items"][0]["borrowed"])
+        self.assertEqual(snapshot["items"][0]["borrower"], "借用中")
+        self.assertIsNone(snapshot["items"][0]["due"])
+        self.assertEqual(snapshot["events"], [])
         raw = json.dumps(snapshot)
         self.assertNotIn("11223344", raw)
         self.assertNotIn("AABBCCDD", raw)
