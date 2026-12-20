@@ -15,6 +15,17 @@ struct OperationSection: View {
                 }
             } else {
                 let state = store.boxOperation
+                if let state, state.online, let deadline = state.doorUntil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let seconds = max(0, Int(ceil(deadline.timeIntervalSince(context.date))))
+                        LendingCard {
+                            Label(seconds == 0 ? "請立即關門" : seconds <= 5 ? "請關門 · 剩 \(seconds) 秒" : "關門倒數 · 剩 \(seconds) 秒",
+                                  systemImage: seconds <= 5 ? "exclamationmark.triangle" : "door.left.hand.open")
+                                .font(.headline)
+                                .foregroundStyle(seconds <= 5 ? Color.orange : Color.primary)
+                        }
+                    }
+                }
                 if let state, state.online, let deadline = state.sessionUntil, deadline > .now {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         if deadline > context.date {

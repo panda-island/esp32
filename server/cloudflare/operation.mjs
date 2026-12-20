@@ -3,7 +3,8 @@ const statuses = new Set([
     "READY", "IDENTIFIED", "MODE_CHANGED", "CANCELLED", "BORROWED", "RETURNED", "TIMEOUT",
     "LOCK_ERROR", "STORAGE_ERROR", "SAVE_FAILED", "UNKNOWN_CARD", "UNKNOWN_ITEM", "NO_USER",
     "NOT_BORROWED", "WRONG_OWNER", "UNAVAILABLE", "QUOTA_REACHED", "PAIRING_NEEDS_USER_CARD",
-    "PAIRING_CARD_SENT", "READER_UNAVAILABLE"
+    "PAIRING_CARD_SENT", "READER_UNAVAILABLE", "DOOR_ALARM", "DOOR_HELD_ALARM",
+    "DOOR_CLOSE_WARNING", "DOOR_CLOSE_REQUIRED", "DOOR_ALARM_CLEARED", "DOOR_LOCKED"
 ]);
 const commandID = /^[a-f0-9]{32}$/;
 const outcomes = new Set(["applied", "busy"]);
@@ -24,20 +25,24 @@ export async function handleOperation(request, env, device, reader, helpers) {
             const data = await readSnapshot(request).catch(() => null);
             if (!data || !modes.has(data.mode) || !Number.isInteger(data.remaining) ||
                 data.remaining < 0 || data.remaining > 30 ||
+                (data.doorRemaining != null && (!Number.isInteger(data.doorRemaining) ||
+                    data.doorRemaining < 0 || data.doorRemaining > 30)) ||
                 (data.remaining > 0 && !Number.isInteger(data.sessionUntil)) ||
                 (data.ack != null && (!commandID.test(data.ack) || !outcomes.has(data.result)))) {
                 return respond(400, { error: "invalid_operation" });
             }
             const sessionUntil = data.remaining > 0 ? Math.min(data.sessionUntil, now + data.remaining) : null;
             const state = await prepare(
-                `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register)
-                 VALUES(?, ?, ?, ?, ?, ?)
+                `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register, door_until)
+                 VALUES(?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(device) DO UPDATE SET mode=excluded.mode, status=excluded.status,
                      session_until=excluded.session_until, updated_at=excluded.updated_at, can_register=excluded.can_register,
+                     door_until=excluded.door_until,
                      command_result=CASE WHEN command_id=? AND command_result IS NULL THEN ? ELSE command_result END
                  RETURNING command_id, command_mode, command_until, command_result`,
                 device, data.mode, statuses.has(data.status) ? data.status : "READY", sessionUntil, now,
                 data.canRegister === true ? 1 : 0,
+                data.doorRemaining == null ? null : now + data.doorRemaining,
                 data.ack ?? null, data.result ?? null
             ).first();
             const pairing = await prepare(
@@ -61,6 +66,7 @@ export async function handleOperation(request, env, device, reader, helpers) {
             return respond(200, {
                 mode: row.mode, status: row.status, updatedAt: row.updated_at,
                 online: row.updated_at > now - freshSeconds, sessionUntil: row.session_until,
+                doorUntil: row.door_until,
                 commandID: row.command_id,
                 result: row.command_id ? row.command_result ?? (row.command_until <= now ? "expired" : "pending") : null
             });
@@ -81,7 +87,8 @@ export async function handleOperation(request, env, device, reader, helpers) {
             const queued = await prepare(
                 `UPDATE box_operation SET command_id=?, command_mode=?, command_until=?, command_result=NULL
                  WHERE device=? AND updated_at>? AND COALESCE(session_until, 0)<=?
-                 AND status NOT IN ('READER_UNAVAILABLE', 'STORAGE_ERROR')
+                 AND door_until IS NULL
+                 AND status NOT IN ('READER_UNAVAILABLE', 'STORAGE_ERROR', 'DOOR_ALARM', 'DOOR_HELD_ALARM', 'DOOR_CLOSE_REQUIRED')
                  AND (command_until IS NULL OR command_until<=? OR command_result IS NOT NULL)
                  RETURNING command_id`,
                 data.id, data.mode, now + freshSeconds, device, now - freshSeconds, now, now

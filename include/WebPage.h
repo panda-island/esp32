@@ -269,6 +269,12 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
 'use strict';
 const labels = {
   READY:'請刷使用者卡', LOCK_ERROR:'門鎖計時器異常，未解鎖',
+  DOOR_ALARM:'門被強制開啟！請刷已登錄的使用者卡解除警報',
+  DOOR_HELD_ALARM:'箱門開啟逾時，請關門解除警報',
+  DOOR_CLOSE_WARNING:'請關門',
+  DOOR_LOCKED:'箱門已關閉，已結束本次操作',
+  DOOR_CLOSE_REQUIRED:'請先關門，再刷使用者卡',
+  DOOR_ALARM_CLEARED:'警報已解除，請刷使用者卡',
   IDENTIFIED:'身分已確認，請刷物品卡', BORROWED:'借出成功', RETURNED:'歸還成功',
   UNKNOWN_CARD:'未登錄的卡片', UNKNOWN_ITEM:'找不到物品', NO_USER:'請先刷使用者卡',
   PAIRING_NEEDS_USER_CARD:'App 綁定請刷已登錄的使用者卡', PAIRING_CARD_SENT:'使用者卡已讀取，請查看 App',
@@ -279,7 +285,8 @@ const labels = {
   CANCELLED:'已結束操作，可重新刷使用者卡', TIMEOUT:'等待物品卡逾時，請重新刷使用者卡', CLOCK_SET:'時間已同步', DELETED:'已刪除卡片，請刷使用者卡',
 };
 const warnings = new Set(['LOCK_ERROR','UNKNOWN_CARD','UNKNOWN_ITEM','NO_USER','NOT_BORROWED',
-  'WRONG_OWNER','UNAVAILABLE','QUOTA_REACHED','SAVE_FAILED','STORAGE_ERROR','TIMEOUT']);
+  'WRONG_OWNER','UNAVAILABLE','QUOTA_REACHED','SAVE_FAILED','STORAGE_ERROR','TIMEOUT',
+  'DOOR_ALARM','DOOR_HELD_ALARM','DOOR_CLOSE_WARNING','DOOR_CLOSE_REQUIRED']);
 const paths = {borrow:'/mode', return:'/mode', clock:'/clock', cancel:'/cancel'};
 const $ = id => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll('[data-command]'));
@@ -292,26 +299,40 @@ const formatter = new Intl.DateTimeFormat('zh-TW', {
 const time = epoch => formatter.format(new Date(epoch * 1000));
 let data = null, online = false, pending = false, reading = null, lastView = '';
 let sessionDeadline = 0;
+let doorDeadline = 0;
 const autoClockIntervalMs = 30 * 60 * 1000;
 const autoClockRetryMs = 60 * 1000;
 let nextAutoClockAt = 0, lastClockOk = null;
 function updateCountdown() {
   const timer = $('countdown');
-  timer.hidden = !online || sessionDeadline === 0;
+  timer.hidden = !online || (!doorDeadline && !sessionDeadline);
   if (timer.hidden) return;
-  const seconds = Math.max(0, Math.ceil((sessionDeadline - performance.now()) / 1000));
-  timer.dataset.urgent = String(seconds <= 3);
-  setText('countdown', seconds ? '請刷物品卡 · 剩 ' + seconds + ' 秒' : '刷物品卡時間已到');
+  const now = performance.now();
+  const seconds = Math.max(0, Math.ceil((sessionDeadline - now) / 1000));
+  const doorSeconds = Math.max(0, Math.ceil((doorDeadline - now) / 1000));
+  const cardText = sessionDeadline && seconds ? '刷物品卡剩 ' + seconds + ' 秒' : '';
+  if (doorDeadline) {
+    timer.dataset.urgent = String(doorSeconds <= 5);
+    const doorText = doorSeconds ? (doorSeconds <= 5 ? '請關門 · 剩 ' : '關門倒數 · 剩 ') + doorSeconds + ' 秒' : '請立即關門';
+    setText('countdown', cardText ? doorText + '｜' + cardText : doorText);
+  } else {
+    timer.dataset.urgent = String(seconds <= 3);
+    setText('countdown', cardText || '刷物品卡時間已到');
+  }
 }
 function setText(id, value) {
   if ($(id).textContent !== value) $(id).textContent = value;
 }
 function controls() {
-  for (const button of buttons) button.disabled = !online || pending || data?.captureRemainingMs > 0;
+  const doorBusy = data?.doorOpen || ['DOOR_ALARM', 'DOOR_HELD_ALARM', 'DOOR_CLOSE_REQUIRED'].includes(data?.status);
+  for (const button of buttons) {
+    const mode = button.dataset.command === 'borrow' || button.dataset.command === 'return';
+    button.disabled = !online || pending || data?.captureRemainingMs > 0 || (mode && doorBusy);
+  }
   const blocked = !online || pending;
   $('admin-save').disabled = blocked || captureWaiting || !(newCardUid || $('admin-card').value);
   $('admin-delete').disabled = blocked || captureWaiting || !($('admin-card').value && !newCardUid);
-  $('admin-capture').disabled = blocked || captureWaiting || data?.captureRemainingMs > 0 || !data?.readerOk;
+  $('admin-capture').disabled = blocked || doorBusy || captureWaiting || data?.captureRemainingMs > 0 || !data?.readerOk;
   $('admin-stop').disabled = blocked;
   $('strip-save').disabled = blocked;
 }
@@ -388,6 +409,8 @@ function render(d) {
     (d.savedPixelCount !== d.pixelCount ? ' · 已設定 ' + d.savedPixelCount + ' 顆，重啟後生效' : ''));
   updateCapture(d);
   sessionDeadline = d.sessionRemainingMs > 0 ? performance.now() + d.sessionRemainingMs : 0;
+  doorDeadline = d.doorOpen && (d.doorRemainingMs > 0 || d.status === 'DOOR_CLOSE_WARNING')
+    ? performance.now() + (d.doorRemainingMs || 0) : 0;
   const message = d.captureRemainingMs > 0 ? '正在讀取登錄用卡片' :
     d.status === 'IDENTIFIED' && d.unlockOutput ? '身分已確認，請開門並刷物品卡' :
     labels[d.status] || '請依借還流程刷卡';
@@ -396,7 +419,8 @@ function render(d) {
   setText('session', '目前模式：' + (d.returning ? '歸還' : '借出') + ' · 使用者：' + (d.activeName || '尚未辨識'));
   setText('hardware', '讀卡器：' + (d.readerOk ? '已偵測' : '未偵測') +
     ' · 時間：' + (d.clockOk ? '已同步' : '等待校時') +
-    ' · 解鎖輸出：' + (d.relayEnabled ? (d.unlockOutput ? '開啟' : '關閉') : '未啟用'));
+    ' · 解鎖輸出：' + (d.relayEnabled ? (d.unlockOutput ? '開啟' : '關閉') : '未啟用') +
+    (typeof d.doorOpen === 'boolean' ? ' · 箱門：' + (d.doorOpen ? '已開啟' : '已關閉') : ''));
   setText('last-uid', '最後讀到的 UID：' + (d.lastUid || '—'));
   for (const button of buttons) {
     if (button.hasAttribute('aria-pressed')) {

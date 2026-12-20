@@ -16,17 +16,25 @@ struct BoxOperation: Decodable {
     let status: String
     let online: Bool
     let sessionUntil: Date?
+    let doorUntil: Date?
     let commandID: String?
     let result: Result?
 
     var canChooseMode: Bool {
-        online && status != "READER_UNAVAILABLE" && status != "STORAGE_ERROR" &&
+        online && doorUntil == nil &&
+            !["READER_UNAVAILABLE", "STORAGE_ERROR", "DOOR_ALARM", "DOOR_HELD_ALARM", "DOOR_CLOSE_REQUIRED"].contains(status) &&
             (sessionUntil ?? .distantPast) <= .now && result != .pending
     }
 
     var guidance: String {
         if !online { return "借還箱離線，請確認借還箱已連上 Wi-Fi。" }
         switch status {
+        case "DOOR_CLOSE_WARNING": return "請關門。"
+        case "DOOR_HELD_ALARM": return "箱門開啟逾時，請關門解除警報。"
+        case "DOOR_ALARM": return "箱門被強制開啟，請刷已登錄的使用者卡解除警報。"
+        case "DOOR_CLOSE_REQUIRED": return "請先關門，再刷使用者卡。"
+        case "DOOR_ALARM_CLEARED": return "警報已解除，請刷使用者卡。"
+        case "DOOR_LOCKED": return "箱門已關閉，本次操作已結束。"
         case "BORROWED": return "借出成功。下一筆請先刷使用者卡。"
         case "RETURNED": return "歸還成功。下一筆請先刷使用者卡。"
         case "TIMEOUT": return "刷物品卡時間已到，請重新刷使用者卡。"

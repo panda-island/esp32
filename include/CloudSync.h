@@ -21,6 +21,9 @@ struct OperationState {
   bool returning;
   bool sessionActive;
   uint32_t sessionStartedAt;
+  bool doorCounting;
+  uint32_t doorOpenedAt;
+  bool canRegister;
   char ack[33];
   bool applied;
   uint32_t revision;
@@ -113,7 +116,11 @@ static void pollOperation(const OperationState& state) {
   document["mode"] = state.returning ? "return" : "borrow";
   document["status"] = state.status;
   document["remaining"] = remaining;
-  document["canRegister"] = true;
+  document["canRegister"] = state.canRegister;
+  if (state.doorCounting) {
+    const uint32_t age = millis() - state.doorOpenedAt;
+    document["doorRemaining"] = age < DOOR_OPEN_MS ? (DOOR_OPEN_MS - age + 999) / 1000 : 0;
+  }
   if (remaining) document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
   if (state.ack[0]) {
     document["ack"] = state.ack;
