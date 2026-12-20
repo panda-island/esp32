@@ -43,6 +43,7 @@ public:
 
   bool isOpen() const { return doorOpen; }
   bool isAuthorizedOpen() const { return authorizedOpen; }
+  bool hasOpeningPermit() const { return permit; }
   uint32_t openingTime() const { return openedAt; }
   bool needsClosing() const { return (rawOpen || doorOpen) && !authorizedOpen; }
   Alarm activeAlarm() const { return alarm; }

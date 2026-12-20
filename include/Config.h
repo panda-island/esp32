@@ -10,6 +10,7 @@ constexpr uint32_t DOOR_ALARM_MS = 60000;
 constexpr uint32_t DOOR_OPEN_MS = 30000;
 constexpr uint32_t DOOR_WARNING_MS = 5000;
 constexpr uint32_t DOOR_ALARM_DELAY_MS = 5000;
+constexpr uint32_t IDLE_MESSAGE_MS = 4000;
 constexpr int STATUS_PIXEL_PIN = 32;
 constexpr uint16_t STATUS_PIXEL_COUNT = 200; // Set to the number of LEDs on the strip.
 constexpr uint8_t STATUS_PIXEL_BRIGHTNESS = 32; // 0 to 255

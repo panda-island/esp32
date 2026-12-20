@@ -91,12 +91,15 @@ uint32_t errorFlashAt = 0;
 bool errorFlashActive = false;
 bool timeoutFlash = false;
 constexpr uint32_t SESSION_WARNING_MS = 3000;
+uint32_t statusChangedAt = 0;
+bool waitingForDoor = false;
 uint32_t sessionRemainingMs();
 uint32_t doorRemainingMs();
 const char* doorStatus();
 int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
 void announce(const String& s) {
   status = s;
+  statusChangedAt = millis();
   Serial.println(s);
   if (s == "LOCK_ERROR" || s == "STORAGE_ERROR" || s == "SAVE_FAILED" ||
       s == "UNKNOWN_CARD" || s == "UNKNOWN_ITEM" || s == "NO_USER" ||
@@ -281,7 +284,7 @@ bool unlockDoor(){
  scheduleReaderRecovery(false);
  return true;
 }
-void cancel(const String& msg){activeUid="";relockDoor();announce(msg);}
+void cancel(const String& msg){activeUid="";waitingForDoor=false;relockDoor();announce(msg);}
 bool readDoorOpen() {
   return digitalRead(DOOR_SENSOR_PIN) == (DOOR_CLOSED_LOW ? HIGH : LOW);
 }
@@ -293,6 +296,7 @@ void updateDoor() {
   door.update(readDoorOpen(), now, DOOR_DEBOUNCE_MS, RELAY_MS, DOOR_ALARM_MS,
               DOOR_OPEN_MS, DOOR_ALARM_DELAY_MS);
   if (door.isOpen() != wasOpen) Serial.println(door.isOpen() ? "DOOR_OPEN" : "DOOR_CLOSED");
+  if (door.isAuthorizedOpen()) waitingForDoor = false;
   if (wasOpen && !door.isOpen()) cancel("DOOR_LOCKED");
   if (!wasAlarm && door.isAlarmActive()) {
     captureArmed = false;
@@ -341,7 +345,18 @@ uint32_t sessionRemainingMs() {
   return elapsed < SESSION_MS ? SESSION_MS - elapsed : 0;
 }
 void expireSession() {
-  if (!activeUid.isEmpty() && sessionRemainingMs() == 0) cancel("TIMEOUT");
+  if (waitingForDoor && !relayOn.load() && !door.hasOpeningPermit()) {
+    Serial.println("DOOR_NOT_OPENED");
+    cancel("CANCELLED");
+  } else if (!activeUid.isEmpty() && sessionRemainingMs() == 0) {
+    cancel("TIMEOUT");
+  }
+}
+void resetIdleMessage() {
+  if (status != "READY" && readerOk && storageOk && activeUid.isEmpty() &&
+      !captureArmed && !relayOn.load() && !doorBusy() && millis() - statusChangedAt >= IDLE_MESSAGE_MS) {
+    announce("READY");
+  }
 }
 void updateCloudOperation() {
   if (!cloudEnabled) return;
@@ -435,7 +450,8 @@ void scan(const String& uid){
   if(door.isOpen() || relayOn.load())return;
   const uint32_t unlockAt = millis();
   if(!unlockDoor()){cancel("LOCK_ERROR");return;}
-  if(DOOR_SENSOR_ENABLED && relayOn.load())door.permitOpening(unlockAt);
+  waitingForDoor = DOOR_SENSOR_ENABLED && relayOn.load();
+  if(waitingForDoor)door.permitOpening(unlockAt);
   activeUid=uid;
   userScanAt=millis();
   startSuccessFlash();
@@ -444,6 +460,7 @@ void scan(const String& uid){
  }
  if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
  if(activeUid.isEmpty()){announce("NO_USER");return;}
+ if(waitingForDoor)return;
  Model before=model;auto priorEvents=events;
  std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
  if(result=="BORROWED"||result=="RETURNED"){
@@ -978,9 +995,11 @@ void loop(){
  updateWiFi();
  updateCloud();
  expireSession();
+ resetIdleMessage();
  updateStatusLeds();
  server.handleClient();
  updateDoor();
+ expireSession();
  for (uint16_t count = 0; count < 128 && Serial.available(); ++count) {
   char c=Serial.read();if(c=='\r')continue;
   static bool discard=false;

@@ -92,4 +92,12 @@ int main() {
   cancelled.update(true, 150, 50, 2000, 60000, 30000, 5000);
   cancelled.update(true, 200, 50, 2000, 60000, 30000, 5000);
   assert(cancelled.activeAlarm() == DoorMonitor::Alarm::Forced);
+
+  DoorMonitor notOpened;
+  notOpened.begin(false, 0);
+  notOpened.permitOpening(100);
+  notOpened.update(false, 2099, 50, 2000, 60000, 30000, 5000);
+  assert(notOpened.hasOpeningPermit());
+  notOpened.update(false, 2100, 50, 2000, 60000, 30000, 5000);
+  assert(!notOpened.hasOpeningPermit() && !notOpened.isOpen() && !notOpened.isAlarmActive());
 }

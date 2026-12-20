@@ -152,7 +152,7 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
 <header class="top">
   <div class="wrap top-inner">
     <div class="brand"><span class="brand-mark" aria-hidden="true">借</span><span>借物所</span></div>
-    <button type="button" id="connection" class="badge connection-button" data-state="loading" aria-controls="card-admin" aria-expanded="false">正在讀取裝置</button>
+    <button type="button" id="connection" class="badge connection-button" data-state="loading" aria-controls="card-admin" aria-expanded="false">正在連線</button>
   </div>
 </header>
 <main class="wrap">
@@ -345,8 +345,17 @@ function feedback(message) {
 function connection(isOnline) {
   online = isOnline;
   $('connection').dataset.state = online ? 'live' : 'lost';
-  setText('connection', online ? '裝置已連線' : '裝置連線中斷');
+  setText('connection', online ? '裝置已連線' : '正在重新連線');
   controls();
+}
+function showConnectionLost() {
+  connection(false);
+  sessionDeadline = 0;
+  doorDeadline = 0;
+  updateCountdown();
+  setText('msg', '裝置斷線，正在自動重連');
+  setText('session', data ? '下方顯示上次讀取的庫存' : '請保持連線至借還箱的 Wi-Fi');
+  $('msg').dataset.tone = 'warning';
 }
 function setList(id, html) {
   $(id).innerHTML = html;
@@ -412,11 +421,12 @@ function render(d) {
   setText('strip-state', '目前使用 ' + d.pixelCount + ' 顆' +
     (d.savedPixelCount !== d.pixelCount ? ' · 已設定 ' + d.savedPixelCount + ' 顆，重啟後生效' : ''));
   updateCapture(d);
-  sessionDeadline = d.sessionRemainingMs > 0 ? performance.now() + d.sessionRemainingMs : 0;
+  sessionDeadline = d.sessionRemainingMs > 0 && !(d.unlockOutput && d.doorOpen === false)
+    ? performance.now() + d.sessionRemainingMs : 0;
   doorDeadline = d.doorOpen && (d.doorRemainingMs > 0 || d.status === 'DOOR_CLOSE_WARNING')
     ? performance.now() + (d.doorRemainingMs || 0) : 0;
   const message = d.captureRemainingMs > 0 ? '正在讀取登錄用卡片' :
-    d.status === 'IDENTIFIED' && d.unlockOutput && !d.doorOpen ? '身分已確認，可開門' :
+    d.status === 'IDENTIFIED' && d.unlockOutput && !d.doorOpen ? '身分已確認，請開門' :
     d.status === 'IDENTIFIED' && d.doorOpen ? '要登記借還請刷物品卡，也可直接關門' :
     labels[d.status] || '請依借還流程刷卡';
   setText('msg', message);
@@ -437,7 +447,7 @@ function render(d) {
 }
 async function request(path, options) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), path === '/api/state' ? 3000 : 5000);
   try {
     const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
     if (path.startsWith('/api/admin/') || path.startsWith('/api/wifi/')) {
@@ -453,15 +463,14 @@ async function request(path, options) {
 }
 async function refresh() {
   try {
+    const reconnecting = !online;
     render(await request('/api/state'));
     connection(true);
+    if (reconnecting && !$('feedback').hidden) feedback('已重新連線，請確認目前模式與裝置狀態。');
     updateCountdown();
     return true;
   } catch {
-    connection(false);
-    updateCountdown();
-    setText('msg', data ? '連線中斷，目前顯示上次庫存' : '讀不到裝置，請確認 Wi-Fi');
-    $('msg').dataset.tone = 'warning';
+    showConnectionLost();
     return false;
   }
 }
@@ -514,7 +523,8 @@ async function command(button) {
     });
     feedback(await refresh() ? '' : '操作已送出，請等連線恢復後確認結果。');
   } catch {
-    feedback('未能確認操作。請確認 Wi-Fi；校時時也請確認手機或電腦日期正確。');
+    const reachable = await refresh();
+    feedback(reachable ? '未能確認操作，請查看目前裝置狀態。' : '未能確認操作，重連後請查看目前模式。');
   } finally {
     pending = false;
     controls();
@@ -787,6 +797,11 @@ $('wifi-form').addEventListener('submit', event => {
   postWiFi('/api/wifi/connect', {ssid:$('wifi-ssid').value, password:$('wifi-password').value});
 });
 for (const button of buttons) button.addEventListener('click', () => command(button));
+window.addEventListener('online', poll);
+window.addEventListener('pageshow', poll);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) poll();
+});
 poll();
 setInterval(poll, 1500);
 setInterval(refreshWiFi, 1700);
