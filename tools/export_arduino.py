@@ -6,7 +6,7 @@ files = {
     'RfidLending.ino': '// ESP32 RFID lending box: phone display over Wi-Fi.\n// Firmware is in the Firmware.cpp tab; change settings in Config.h.\n// Open this sketch folder intact and select NodeMCU-32S.\n',
     'Firmware.cpp': (root / 'src/main.cpp').read_text(encoding='utf-8'),
     **{name: (root / 'include' / name).read_text(encoding='utf-8')
-       for name in ['Config.h', 'Model.h', 'WebPage.h', 'CloudSync.h']},
+       for name in ['Config.h', 'Model.h', 'WebPage.h', 'CloudSync.h', 'DoorMonitor.h']},
 }
 output = root / 'arduino/RfidLending'
 check = '--check' in sys.argv

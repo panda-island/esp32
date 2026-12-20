@@ -128,4 +128,43 @@ await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: now(
 await worker.scheduled({}, env);
 await worker.scheduled({}, env);
 assert.deepEqual(notifications.slice(5), [["a".repeat(64), "借用物品即將到期"]]);
-console.log("Cloudflare activity and due push tests passed");
+
+async function reportDoor(status, doorRemaining, remaining = 0) {
+    const response = await worker.fetch(new Request(base + "operation/reader", {
+        method: "PUT", headers: { Authorization: "Bearer " + env.RFID_WRITE_TOKEN },
+        body: JSON.stringify({ mode: "borrow", status, remaining, doorRemaining, sessionUntil: now() + remaining })
+    }), env);
+    assert.equal(response.status, 200);
+    return (await worker.fetch(new Request(base + "operation", {
+        headers: { Authorization: "Bearer " + env.RFID_READ_TOKEN }
+    }), env)).json();
+}
+const warning = await reportDoor("DOOR_CLOSE_WARNING", 5);
+assert.equal(warning.status, "DOOR_CLOSE_WARNING");
+assert.equal(warning.doorUntil, warning.updatedAt + 5);
+const bindingProof = "f".repeat(64);
+const proofDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bindingProof));
+sqlite.prepare("INSERT INTO bindings VALUES (?, ?, ?, ?)").run(
+    "fixture", Buffer.from(proofDigest).toString("hex"), bound.id, "同名"
+);
+async function selectReturnMode() {
+    return worker.fetch(new Request(base + "operation", {
+        method: "PUT", headers: { Authorization: "Bearer " + bindingProof },
+        body: JSON.stringify({ id: "9".repeat(32), mode: "return" })
+    }), env);
+}
+assert.equal((await selectReturnMode()).status, 409);
+assert.equal((await reportDoor("DOOR_CLOSE_WARNING", 0)).status, "DOOR_CLOSE_WARNING");
+assert.equal((await selectReturnMode()).status, 409);
+const alarming = await reportDoor("DOOR_HELD_ALARM");
+assert.equal(alarming.status, "DOOR_HELD_ALARM");
+assert.equal(alarming.doorUntil, null);
+assert.equal((await selectReturnMode()).status, 409);
+const openRound = await reportDoor("IDENTIFIED", 12, 10);
+assert.ok(openRound.doorUntil > openRound.sessionUntil);
+const closedRound = await reportDoor("DOOR_LOCKED");
+assert.equal(closedRound.status, "DOOR_LOCKED");
+assert.equal(closedRound.doorUntil, null);
+assert.equal(closedRound.sessionUntil, null);
+assert.equal((await selectReturnMode()).status, 202);
+console.log("Cloudflare push and door operation tests passed");

@@ -16,19 +16,27 @@ struct BoxOperation: Decodable {
     let status: String
     let online: Bool
     let sessionUntil: Date?
+    let doorUntil: Date?
     let commandID: String?
     let result: Result?
 
     var canChooseMode: Bool {
-        online && status != "READER_UNAVAILABLE" && status != "STORAGE_ERROR" &&
+        online && doorUntil == nil &&
+            !["READER_UNAVAILABLE", "STORAGE_ERROR", "DOOR_ALARM", "DOOR_HELD_ALARM", "DOOR_CLOSE_REQUIRED"].contains(status) &&
             (sessionUntil ?? .distantPast) <= .now && result != .pending
     }
 
     var guidance: String {
         if !online { return "借還箱離線，請確認借還箱已連上 Wi-Fi。" }
         switch status {
-        case "BORROWED": return "借出成功。下一筆請先刷使用者卡。"
-        case "RETURNED": return "歸還成功。下一筆請先刷使用者卡。"
+        case "DOOR_CLOSE_WARNING": return "請關門。"
+        case "DOOR_HELD_ALARM": return "箱門開啟逾時，請關門解除警報。"
+        case "DOOR_ALARM": return "箱門被強制開啟，請刷已登錄的使用者卡解除警報。"
+        case "DOOR_CLOSE_REQUIRED": return "請先關門，再刷使用者卡。"
+        case "DOOR_ALARM_CLEARED": return "警報已解除，請刷使用者卡。"
+        case "DOOR_LOCKED": return "箱門已關閉，本次操作已結束。"
+        case "BORROWED": return doorUntil == nil ? "借出成功。下一筆請先刷使用者卡。" : "借出成功，請關門。"
+        case "RETURNED": return doorUntil == nil ? "歸還成功。下一筆請先刷使用者卡。" : "歸還成功，請關門。"
         case "TIMEOUT": return "刷物品卡時間已到，請重新刷使用者卡。"
         case "QUOTA_REACHED": return "已達借用上限。"
         case "WRONG_OWNER", "NOT_BORROWED": return "這張物品卡無法用於這筆歸還。"
@@ -38,7 +46,7 @@ struct BoxOperation: Decodable {
         case "READER_UNAVAILABLE": return "借還箱目前讀不到感應器，請聯絡管理員。"
         case "LOCK_ERROR", "STORAGE_ERROR", "SAVE_FAILED": return "借還箱發生錯誤，請聯絡管理員。"
         case "IDENTIFIED": return "請到借還箱確認刷卡狀態。"
-        default: return "請到借還箱刷使用者卡，再刷物品卡。"
+        default: return "請到借還箱刷使用者卡。要登記借還時，再刷物品卡。"
         }
     }
 }

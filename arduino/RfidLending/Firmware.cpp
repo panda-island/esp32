@@ -12,6 +12,7 @@
 #include <driver/gpio.h>
 #include <atomic>
 #include "Config.h"
+#include "DoorMonitor.h"
 #include "Model.h"
 #include "WebPage.h"
 #include "CloudSync.h"
@@ -60,6 +61,7 @@ std::string newEventId() {
 String status="READY", activeUid, lastUid, lastScanUid, line;
 bool returning=false, readerOk=false, storageOk=false;
 bool relayConfigured = false;
+DoorMonitor door;
 bool relayActiveLow = false;
 std::atomic<bool> relayOn{false};
 std::atomic<bool> relayReleased{false};
@@ -92,6 +94,8 @@ bool errorFlashActive = false;
 bool timeoutFlash = false;
 constexpr uint32_t SESSION_WARNING_MS = 3000;
 uint32_t sessionRemainingMs();
+uint32_t doorRemainingMs();
+const char* doorStatus();
 int64_t epochNow(){time_t n=time(nullptr);return n>=1704067200 ? int64_t(n):0;}
 void announce(const String& s) {
   status = s;
@@ -228,6 +232,11 @@ void updateStatusLeds() {
     waitingLightActive = false;
   }
 
+  if (door.isAuthorizedOpen() && doorRemainingMs() <= DOOR_WARNING_MS) {
+    color = (door.openElapsed(now) / 250) % 2 == 0 ? yellow : off;
+  }
+  if (door.isAlarmActive()) color = (door.alarmElapsed(now) / 250) % 2 == 0 ? red : off;
+
   if (color != displayedColor) {
     statusStrip.fill(color);
     statusStrip.show();
@@ -244,10 +253,21 @@ void beepOnce(){
  digitalWrite(BUZZER_PIN,BUZZER_ACTIVE_LOW?LOW:HIGH);
  if(esp_timer_start_once(buzzerTimer,uint64_t(BUZZER_MS)*1000)!=ESP_OK)buzzerOff();
 }
+void stopBuzzer() {
+  if (!BUZZER_ENABLED) return;
+  if (BUZZER_PASSIVE) noTone(BUZZER_PIN);
+  else if (buzzerTimer) esp_timer_stop(buzzerTimer);
+  buzzerOff();
+}
 // The timer callback runs independently of the web/reader loop.
 void lockTimeout(void*) {
-  setLockOutput(false);
   relayReleased.store(true);
+  setLockOutput(false);
+}
+void relockDoor() {
+  door.revokeOpening();
+  // If expiry already queued the callback, let it finish before another unlock.
+  if (relayOn.load() && lockTimer && esp_timer_stop(lockTimer) == ESP_OK) lockTimeout(nullptr);
 }
 void scheduleReaderRecovery(bool afterRelease) {
   readerRecoveryPending = true;
@@ -263,7 +283,60 @@ bool unlockDoor(){
  scheduleReaderRecovery(false);
  return true;
 }
-void cancel(const String& msg){activeUid="";announce(msg);}
+void cancel(const String& msg){activeUid="";relockDoor();announce(msg);}
+bool readDoorOpen() {
+  return digitalRead(DOOR_SENSOR_PIN) == (DOOR_CLOSED_LOW ? HIGH : LOW);
+}
+void updateDoor() {
+  if (!DOOR_SENSOR_ENABLED) return;
+  const uint32_t now = millis();
+  const bool wasAlarm = door.isAlarmActive();
+  const bool wasOpen = door.isOpen();
+  door.update(readDoorOpen(), now, DOOR_DEBOUNCE_MS, RELAY_MS, DOOR_ALARM_MS,
+              DOOR_OPEN_MS, DOOR_ALARM_DELAY_MS);
+  if (door.isOpen() != wasOpen) Serial.println(door.isOpen() ? "DOOR_OPEN" : "DOOR_CLOSED");
+  if (wasOpen && !door.isOpen()) cancel("DOOR_LOCKED");
+  if (!wasAlarm && door.isAlarmActive()) {
+    captureArmed = false;
+    errorFlashActive = false;
+    successFlashActive = false;
+    cancel(door.activeAlarm() == DoorMonitor::Alarm::HeldOpen ? "DOOR_HELD_ALARM" : "DOOR_ALARM");
+  } else if (wasAlarm && !door.isAlarmActive()) {
+    stopBuzzer();
+    announce(door.needsClosing() ? "DOOR_CLOSE_REQUIRED" : "DOOR_LOCKED");
+  }
+  static uint32_t lastAlarmBeepAt = 0;
+  static bool wasWarning = false;
+  const bool warning = door.isAuthorizedOpen() && doorRemainingMs() <= DOOR_WARNING_MS;
+  if (warning && !wasWarning) {
+    Serial.println("DOOR_CLOSE_WARNING");
+    beepOnce();
+  }
+  wasWarning = warning;
+  if (door.isAlarmActive() && (!wasAlarm || now - lastAlarmBeepAt >= 320)) {
+    beepOnce();
+    lastAlarmBeepAt = now;
+  }
+}
+bool doorBlocksOperation() { return door.isAlarmActive() || door.needsClosing(); }
+bool doorBusy() { return doorBlocksOperation() || door.isOpen(); }
+uint32_t doorRemainingMs() {
+  if (!door.isAuthorizedOpen()) return 0;
+  const uint32_t elapsed = door.openElapsed(millis());
+  return elapsed < DOOR_OPEN_MS ? DOOR_OPEN_MS - elapsed : 0;
+}
+const char* doorStatus() {
+  if (door.activeAlarm() == DoorMonitor::Alarm::HeldOpen) return "DOOR_HELD_ALARM";
+  if (door.activeAlarm() == DoorMonitor::Alarm::Forced) return "DOOR_ALARM";
+  if (door.needsClosing()) return "DOOR_CLOSE_REQUIRED";
+  if (door.isAuthorizedOpen() && doorRemainingMs() <= DOOR_WARNING_MS) return "DOOR_CLOSE_WARNING";
+  return "";
+}
+const char* displayedStatus() {
+  const char* currentDoorStatus = doorStatus();
+  if (*currentDoorStatus) return currentDoorStatus;
+  return status.c_str();
+}
 uint32_t sessionRemainingMs() {
   if (activeUid.isEmpty()) return 0;
   const uint32_t elapsed = millis() - userScanAt;
@@ -279,7 +352,7 @@ void updateCloudOperation() {
   bool changed = false;
   if (CloudSync::takeModeCommand(command) && epochNow() > 0 && epochNow() < command.expires &&
       strcmp(command.id, state.ack) != 0) {
-    state.applied = readerOk && storageOk && activeUid.isEmpty() && !relayOn.load() &&
+    state.applied = readerOk && storageOk && !doorBusy() && activeUid.isEmpty() && !relayOn.load() &&
                     !captureArmed && !CloudSync::pairingActive();
     if (state.applied && returning != command.returning) {
       returning = command.returning;
@@ -289,13 +362,22 @@ void updateCloudOperation() {
     changed = true;
   }
   const bool active = !activeUid.isEmpty();
-  const char* current = !storageOk ? "STORAGE_ERROR" : !readerOk ? "READER_UNAVAILABLE" : status.c_str();
+  const char* currentDoorStatus = doorStatus();
+  const char* current = *currentDoorStatus ? currentDoorStatus : !storageOk ? "STORAGE_ERROR" :
+                        !readerOk ? "READER_UNAVAILABLE" : status.c_str();
+  const bool opening = door.isAuthorizedOpen();
+  const uint32_t openedAt = opening ? door.openingTime() : 0;
+  const bool canRegister = readerOk && storageOk && !doorBusy() && !active && !relayOn.load() && !captureArmed;
   if (changed || strcmp(state.status, current) != 0 || state.returning != returning ||
-      state.sessionActive != active || (active && state.sessionStartedAt != userScanAt)) {
+      state.sessionActive != active || (active && state.sessionStartedAt != userScanAt) ||
+      state.doorCounting != opening || state.doorOpenedAt != openedAt || state.canRegister != canRegister) {
     strlcpy(state.status, current, sizeof(state.status));
     state.returning = returning;
     state.sessionActive = active;
     state.sessionStartedAt = userScanAt;
+    state.doorCounting = opening;
+    state.doorOpenedAt = openedAt;
+    state.canRegister = canRegister;
     ++state.revision;
     CloudSync::reportOperation(state);
   }
@@ -318,6 +400,16 @@ void registerCloudCard(const CloudSync::Pairing& pairing, const String& uid) {
   }
 }
 void scan(const String& uid){
+ updateDoor();
+ if (door.isAlarmActive()) {
+  if (door.activeAlarm() == DoorMonitor::Alarm::Forced && storageOk && model.person(uid.c_str()) >= 0) {
+   door.silenceForcedAlarm();
+   stopBuzzer();
+   cancel(door.needsClosing() ? "DOOR_CLOSE_REQUIRED" : "DOOR_ALARM_CLEARED");
+  }
+  return;
+ }
+ if (door.needsClosing()) return;
  if (captureArmed) {
   const bool stillWaiting = captureRemainingMs() > 0;
   captureArmed = false;
@@ -332,7 +424,7 @@ void scan(const String& uid){
  if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
  CloudSync::Pairing pairing{};
- if(activeUid.isEmpty() && !relayOn.load() && CloudSync::readPairing(pairing)){
+ if(activeUid.isEmpty() && !doorBusy() && !relayOn.load() && CloudSync::readPairing(pairing)){
   if(pairing.registrationName[0]){registerCloudCard(pairing,uid);return;}
   if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
   if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str())){
@@ -342,7 +434,10 @@ void scan(const String& uid){
   return;
  }
  if(p>=0){
+  if(door.isOpen() || relayOn.load())return;
+  const uint32_t unlockAt = millis();
   if(!unlockDoor()){cancel("LOCK_ERROR");return;}
+  if(DOOR_SENSOR_ENABLED && relayOn.load())door.permitOpening(unlockAt);
   activeUid=uid;
   userScanAt=millis();
   startSuccessFlash();
@@ -496,7 +591,7 @@ void serialCommand(const String& input){
  }
  if(cmd=="rfid_reset"){resetReader();lastScanUid="";return;}
  if(cmd=="status"){JsonDocument out;encode(out);serializeJson(out,Serial);Serial.println();return;}
- if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}return;}
+ if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}if(doorBusy()){Serial.println("DOOR_BUSY");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}return;}
  if(cmd=="cancel"){cancel("CANCELLED");return;}
  if (cmd == "relay_config") {
    String trigger = d["trigger"].as<String>();
@@ -653,7 +748,7 @@ void handleCardCapture() {
   }
   if (action != "start") { sendCardEditResult(400, "未知操作。"); return; }
   expireSession();
-  if (!activeUid.isEmpty() || relayOn.load()) {
+  if (!activeUid.isEmpty() || relayOn.load() || doorBusy()) {
     sendCardEditResult(409, "請先結束借還，等解鎖輸出關閉後再讀取新卡。");
     return;
   }
@@ -812,6 +907,10 @@ void setup(){
  pinMode(RELAY_PIN,INPUT);
  setLockOutput(false);
  Serial.begin(115200);line.reserve(1024);
+ if (DOOR_SENSOR_ENABLED) {
+   pinMode(DOOR_SENSOR_PIN, INPUT_PULLUP);
+   door.begin(readDoorOpen(), millis());
+ }
  if(BUZZER_ENABLED){
   pinMode(BUZZER_PIN,OUTPUT);buzzerOff();
   if(!BUZZER_PASSIVE){
@@ -866,8 +965,8 @@ void setup(){
  server.on("/api/admin/card", HTTP_POST, manageRegisteredCard);
  server.on("/api/admin/capture", HTTP_POST, handleCardCapture);
  server.on("/api/admin/strip", HTTP_POST, savePixelCount);
- server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=status;d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";d["sessionRemainingMs"]=sessionRemainingMs();d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
- server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}server.send(200,"text/plain","OK");});
+ server.on("/api/state",HTTP_GET,[]{if(!allowBrowserOrigin())return;JsonDocument d;encode(d);d["dashboardCors"]=true;d["status"]=displayedStatus();d["returning"]=returning;d["lastUid"]=lastUid;d["readerOk"]=readerOk;d["clockOk"]=epochNow()>0;d["relayEnabled"]=lockTimer!=nullptr;d["unlockOutput"]=relayOn.load();if(DOOR_SENSOR_ENABLED)d["doorOpen"]=door.isOpen();d["doorRemainingMs"]=doorRemainingMs();int p=model.person(activeUid.c_str());d["activeName"]=p>=0?model.people[p].name:"";d["sessionRemainingMs"]=sessionRemainingMs();d["pixelCount"]=statusStrip.numPixels();d["savedPixelCount"]=savedPixelCount;d["captureRemainingMs"]=captureRemainingMs();d["capturedUid"]=capturedUid;String out;serializeJson(d,out);server.sendHeader("Cache-Control","no-store");server.send(200,"application/json; charset=utf-8",out);});
+ server.on("/mode",HTTP_POST,[]{if(!localPost())return;String v=server.arg("value");if(v!="borrow"&&v!="return"){server.send(400,"text/plain","Invalid mode");return;}if(doorBusy()){server.send(409,"text/plain","請先關門並解除警報");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}server.send(200,"text/plain","OK");});
  server.on("/cancel",HTTP_POST,[]{if(!localPost())return;cancel("CANCELLED");server.send(200,"text/plain","OK");});
  server.on("/clock",HTTP_POST,[]{if(!localPost())return;String s=server.arg("epoch");bool digits=s.length()==10;for(char c:s)digits=digits&&isDigit(c);int64_t n=strtoll(s.c_str(),nullptr,10);if(!digits||n<1704067200||n>2147483647LL){server.send(400,"text/plain","Invalid epoch");return;}const bool automatic=server.arg("automatic")=="1";if(automatic && (!activeUid.isEmpty() || relayOn.load() || captureRemainingMs())){server.send(409,"text/plain","Device busy");return;}timeval tv;tv.tv_sec=n;tv.tv_usec=0;if(settimeofday(&tv,nullptr)!=0){server.send(500,"text/plain","Clock update failed");return;}if(!automatic)announce("CLOCK_SET");server.send(200,"text/plain","OK");});
  const char* apiPaths[]={"/api/state","/mode","/cancel","/clock"};
@@ -890,12 +989,14 @@ void setup(){
  Serial.println("Ready. Manage cards with newline-delimited JSON over USB.");
 }
 void loop(){
+ updateDoor();
  updateWiFi();
  updateCloud();
  expireSession();
  updateStatusLeds();
  server.handleClient();
- while(Serial.available()){
+ updateDoor();
+ for (uint16_t count = 0; count < 128 && Serial.available(); ++count) {
   char c=Serial.read();if(c=='\r')continue;
   static bool discard=false;
   if(c=='\n'){if(!discard&&line.length())serialCommand(line);line="";discard=false;}
@@ -905,7 +1006,12 @@ void loop(){
  if(!recoverReaderAfterRelaySwitch()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
   String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
   reader.PICC_HaltA();reader.PCD_StopCrypto1();
-  if(captureArmed||CloudSync::pairingActive()||uid!=lastScanUid||uint32_t(millis()-lastScanAt)>=REPEAT_MS){lastScanUid=uid;lastScanAt=millis();beepOnce();scan(uid);}
+  if((!doorBlocksOperation() && (captureArmed || CloudSync::pairingActive())) ||
+     uid!=lastScanUid || uint32_t(millis()-lastScanAt)>=REPEAT_MS){
+   lastScanUid=uid;lastScanAt=millis();
+   if(!doorBlocksOperation())beepOnce();
+   scan(uid);
+  }
  }
  updateCloudOperation();
 #if ENABLE_OLED
@@ -913,7 +1019,7 @@ void loop(){
   int available=0;for(const auto& i:model.items)if(i.borrower.empty())available++;
   oled.clearBuffer();oled.setFont(u8g2_font_5x8_tf);
   oled.drawStr(0,8,returning?"RETURN MODE":"BORROW MODE");
-  oled.drawStr(0,19,status.c_str());
+  oled.drawStr(0,19,displayedStatus());
   oled.setCursor(0,30);oled.print("UID ");oled.print(lastUid);
   oled.setCursor(0,41);oled.print("Free ");oled.print(available);oled.print("/");oled.print(model.items.size());
   oled.drawStr(0,52,lockTimer?(relayOn.load()?"UNLOCK OUTPUT: ON":"UNLOCK OUTPUT: OFF"):"LOCK OUTPUT DISABLED");

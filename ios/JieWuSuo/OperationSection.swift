@@ -15,6 +15,17 @@ struct OperationSection: View {
                 }
             } else {
                 let state = store.boxOperation
+                if let state, state.online, let deadline = state.doorUntil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let seconds = max(0, Int(ceil(deadline.timeIntervalSince(context.date))))
+                        LendingCard {
+                            Label(seconds == 0 ? "請立即關門" : seconds <= 5 ? "請關門 · 剩 \(seconds) 秒" : "關門倒數 · 剩 \(seconds) 秒",
+                                  systemImage: seconds <= 5 ? "exclamationmark.triangle" : "door.left.hand.open")
+                                .font(.headline)
+                                .foregroundStyle(seconds <= 5 ? Color.orange : Color.primary)
+                        }
+                    }
+                }
                 if let state, state.online, let deadline = state.sessionUntil, deadline > .now {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         if deadline > context.date {
@@ -107,10 +118,15 @@ struct OperationSection: View {
         LendingCard {
             VStack(spacing: 16) {
                 VStack(spacing: 4) {
-                    Text("請刷物品卡").font(.title2.bold())
+                    Text("可刷物品卡登記借還").font(.title2.bold())
                     Text("身分已確認 · \(state.mode.title)")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                    if state.doorUntil != nil {
+                        Text("也可直接關門結束操作")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 timerSurface {
                     ZStack {

@@ -2,6 +2,14 @@
 // NodeMCU-32S / classic ESP32-WROOM (not ESP8266 or ESP32-C3)
 constexpr int RFID_SS=5, RFID_RST=27, RFID_SCK=18, RFID_MISO=19, RFID_MOSI=23;
 constexpr int RELAY_PIN=26;
+constexpr bool DOOR_SENSOR_ENABLED = true;
+constexpr int DOOR_SENSOR_PIN = 33;
+constexpr bool DOOR_CLOSED_LOW = true; // Magnet next to the switch closes the contact.
+constexpr uint32_t DOOR_DEBOUNCE_MS = 50;
+constexpr uint32_t DOOR_ALARM_MS = 60000;
+constexpr uint32_t DOOR_OPEN_MS = 30000;
+constexpr uint32_t DOOR_WARNING_MS = 5000;
+constexpr uint32_t DOOR_ALARM_DELAY_MS = 5000;
 constexpr int STATUS_PIXEL_PIN = 32;
 constexpr uint16_t STATUS_PIXEL_COUNT = 200; // Set to the number of LEDs on the strip.
 constexpr uint8_t STATUS_PIXEL_BRIGHTNESS = 32; // 0 to 255
