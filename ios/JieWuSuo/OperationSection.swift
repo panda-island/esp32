@@ -7,7 +7,7 @@ struct OperationSection: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        LendingSection(title: "借還操作") {
+        LendingSection(title: "箱上操作") {
             if !store.hasAccess {
                 LendingCard {
                     Label("示範模式", systemImage: "info.circle")
@@ -71,6 +71,10 @@ struct OperationSection: View {
                     Button("前往綁定使用者卡", systemImage: "person.crop.circle.badge.plus", action: openAccount)
                         .buttonStyle(LendingActionStyle())
                         .font(.subheadline.weight(.semibold))
+                } else {
+                    Text("切換模式後，請到借還箱刷使用者卡。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 if let error = store.operationError {
                     Label(error, systemImage: "exclamationmark.circle")

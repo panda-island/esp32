@@ -106,9 +106,10 @@ async function publicSnapshot(payload, token) {
             due: timestamp(due) };
     }));
     const sourceEvents = limitedList(payload.events, 20);
-    const events = sourceEvents.toReversed().map(({ action, user, item, at }, id) => {
+    const events = sourceEvents.toReversed().map(({ action, user, item, at, userUid }, id) => {
         if (action !== "BORROWED" && action !== "RETURNED") throw new Error("Invalid action");
-        return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at) };
+        return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at),
+            subject: subjects.get(userUid)?.id ?? null };
     });
     const activity = payload.activityVersion === 1 ? sourceEvents.flatMap(event => {
         const subject = subjects.get(event.userUid)?.id;
@@ -306,7 +307,9 @@ async function handlePairing(request, env, device, action) {
                 const person = snapshot.people.find(entry => entry.id === binding.subject);
                 if (!person) return respond(401, { error: "card_removed" });
                 return respond(200, { name: person.name, quota: person.quota ?? null,
-                    items: snapshot.items.filter(item => item.borrowerID === person.id) });
+                    items: snapshot.items.filter(item => item.borrowerID === person.id),
+                    events: snapshot.events.filter(event => event.subject === person.id)
+                        .map(({ subject, ...event }) => event) });
             }
         }
     } catch {
@@ -365,6 +368,7 @@ export default {
                 if (!row) return respond(404, { error: "no_snapshot" });
                 const { people, activityIDs, ...snapshot } = JSON.parse(row.payload);
                 snapshot.items = snapshot.items.map(({ borrowerID, ...item }) => item);
+                snapshot.events = snapshot.events.map(({ subject, ...event }) => event);
                 return respond(200, snapshot);
             }
             if (await saveSnapshot(DB, device, update.snapshot, update.activity)) {

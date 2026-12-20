@@ -34,11 +34,9 @@ WiFiCredentials savedNetwork{}, trialNetwork{};
 enum class WiFiPhase { Setup, Queued, Joining, Connected };
 WiFiPhase wifiPhase = WiFiPhase::Setup;
 constexpr uint32_t WIFI_CONNECT_MS = 15000;
-constexpr uint32_t WIFI_AP_GRACE_MS = 45000;
 constexpr uint32_t WIFI_RETRY_MS = 60000;
 bool networkPrefsOk = false;
 bool setupApOn = false;
-bool closeSetupAp = false;
 bool saveTrialNetwork = false;
 bool cloudEnabled = false;
 bool cloudDirty = true;
@@ -489,7 +487,6 @@ bool recoverReaderAfterRelaySwitch() {
   return true;
 }
 void startSetupAp() {
-  closeSetupAp = false;
   if (setupApOn) return;
   apRetryAt = millis();
   if (!WiFi.softAP(AP_SSID, AP_PASSWORD)) {
@@ -540,9 +537,7 @@ void updateWiFi() {
         trialNetwork = {};
         wifiPhase = WiFiPhase::Connected;
         wifiPhaseAt = now;
-        closeSetupAp = setupApOn && !cloudEnabled;
-        wifiMessage = cloudEnabled ? "Wi-Fi 已連線並儲存。本機熱點仍可操作借還箱。"
-                                   : "Wi-Fi 已連線並儲存。設定熱點稍後會關閉。";
+        wifiMessage = "Wi-Fi 已連線。箱上操作面板可繼續使用本機熱點。";
         configTime(0, 0, "time.google.com", "pool.ntp.org");
         cloudDirty = true;
         Serial.println("WIFI_CONNECTED: " + WiFi.localIP().toString());
@@ -563,21 +558,14 @@ void updateWiFi() {
   if (wifiPhase == WiFiPhase::Connected) {
     if (WiFi.status() != WL_CONNECTED) {
       queueWiFiJoin(savedNetwork, false);
-    } else if (cloudEnabled && !setupApOn && now - apRetryAt >= 5000) {
-      // Borrow/return mode and card registration still use the password-protected hotspot.
+    } else if (!setupApOn && now - apRetryAt >= 5000) {
       startSetupAp();
-    } else if (closeSetupAp && now - wifiPhaseAt >= WIFI_AP_GRACE_MS) {
-      server.stop();
-      WiFi.softAPdisconnect(true);
-      setupApOn = false;
-      closeSetupAp = false;
     }
     return;
   }
   if (!setupApOn && now - apRetryAt >= 5000) startSetupAp();
-  // Leave the hotspot on while a phone is using the setup page.
   if (savedNetwork.ssid[0] && now - wifiPhaseAt >= WIFI_RETRY_MS &&
-      WiFi.softAPgetStationNum() == 0 && WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
+      WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
     queueWiFiJoin(savedNetwork, false);
   }
 }
@@ -709,7 +697,6 @@ void sendWiFiStatus() {
 void handleWiFiScan() {
   if (!authorizeWiFiSetup(true)) return;
   if (wifiJoining()) { sendCardEditResult(409, "請等這次 Wi-Fi 連線完成。"); return; }
-  if (closeSetupAp) wifiPhaseAt = millis();
   if (WiFi.scanNetworks(true) == WIFI_SCAN_FAILED) {
     sendCardEditResult(503, "無法掃描 Wi-Fi，可以直接填寫網路名稱。");
     return;
@@ -733,7 +720,6 @@ void handleWiFiJoin() {
   WiFiCredentials network{};
   ssid.toCharArray(network.ssid, sizeof(network.ssid));
   password.toCharArray(network.password, sizeof(network.password));
-  closeSetupAp = false;
   queueWiFiJoin(network, true);
   sendCardEditResult(202, wifiMessage);
 }
@@ -977,14 +963,13 @@ void setup(){
  WiFi.persistent(false);
  WiFi.mode(WIFI_STA);
  WiFi.setAutoReconnect(false);
+ startSetupAp();
  WiFiCredentials storedNetwork{};
  if (networkPrefsOk && networkPrefs.getBytesLength("wifi") == sizeof(storedNetwork) &&
      networkPrefs.getBytes("wifi", &storedNetwork, sizeof(storedNetwork)) == sizeof(storedNetwork) &&
      storedNetwork.ssid[0] && storedNetwork.ssid[32] == '\0' && storedNetwork.password[63] == '\0') {
    savedNetwork = storedNetwork;
    queueWiFiJoin(storedNetwork, false);
- } else {
-   startSetupAp();
  }
  Serial.println("Ready. Manage cards with newline-delimited JSON over USB.");
 }

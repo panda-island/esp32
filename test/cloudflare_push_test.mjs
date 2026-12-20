@@ -109,6 +109,7 @@ const snapshot = await response.json();
 assert.equal(snapshot.activityIDs, undefined);
 assert.equal(snapshot.events[0].userUid, undefined);
 assert.equal(snapshot.events[0].eventId, undefined);
+assert.equal(snapshot.events[0].subject, undefined);
 assert.equal(snapshot.events[0].action, "RETURNED");
 
 await put({ ...fixture, events: [event(3, "BORROWED", user, now() - 86401)] });
@@ -147,6 +148,18 @@ const proofDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().enco
 sqlite.prepare("INSERT INTO bindings VALUES (?, ?, ?, ?)").run(
     "fixture", Buffer.from(proofDigest).toString("hex"), bound.id, "同名"
 );
+const personal = event(5, "RETURNED");
+const someoneElse = { ...event(6, "BORROWED", other), item: "另一張卡的物品" };
+await put({ ...fixture, events: [legacy, personal, someoneElse] });
+const profileResponse = await worker.fetch(new Request(base + "profile", {
+    headers: { Authorization: "Bearer " + bindingProof }
+}), env);
+assert.equal(profileResponse.status, 200);
+const profile = await profileResponse.json();
+assert.equal(profile.events.length, 1);
+assert.equal(profile.events[0].action, "RETURNED");
+assert.equal(profile.events[0].item, "耳機");
+assert.equal(profile.events[0].subject, undefined);
 async function selectReturnMode() {
     return worker.fetch(new Request(base + "operation", {
         method: "PUT", headers: { Authorization: "Bearer " + bindingProof },

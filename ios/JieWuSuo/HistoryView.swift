@@ -2,42 +2,54 @@ import SwiftUI
 
 struct HistoryView: View {
     let store: LendingStore
+    let openAccount: () -> Void
 
     var body: some View {
         NavigationStack {
-            LendingPage(title: "借還紀錄") {
-                if let snapshot = store.displaySnapshot {
-                    LendingSection(title: "最近 20 筆") {
-                        if snapshot.events.isEmpty {
-                            LendingCard { Label("目前沒有紀錄", systemImage: "clock") }
+            LendingPage(title: "我的紀錄") {
+                if !store.isBound {
+                    LendingCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("綁定使用者卡後可查看個人借還紀錄", systemImage: "person.crop.circle")
+                            Button("前往帳號綁定", systemImage: "arrow.right", action: openAccount)
+                                .buttonStyle(LendingActionStyle())
                         }
-                        ForEach(snapshot.events) { event in
-                            LendingCard {
-                                let borrowed = event.action == .borrowed
-                                HStack(alignment: .top, spacing: 12) {
-                                    LendingIcon(symbol: borrowed ? "arrow.up.right" : "arrow.down.left",
-                                                tint: borrowed ? LendingPalette.accent : .teal)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(borrowed ? "借出" : "歸還")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.primary)
-                                        Text(event.item).font(.headline)
-                                        Text(event.user).foregroundStyle(.secondary)
-                                        if let date = event.at {
-                                            Text(date, format: .dateTime.month().day().hour().minute())
-                                                .foregroundStyle(.secondary)
-                                        } else {
-                                            Text("裝置當時未校時").foregroundStyle(.secondary)
-                                        }
+                    }
+                } else if let events = store.profile?.events {
+                    if events.isEmpty {
+                        LendingCard { Label("近期沒有可顯示的個人紀錄", systemImage: "clock") }
+                    }
+                    ForEach(events) { event in
+                        LendingCard {
+                            let borrowed = event.action == .borrowed
+                            HStack(alignment: .top, spacing: 12) {
+                                LendingIcon(symbol: borrowed ? "arrow.up.right" : "arrow.down.left",
+                                            tint: borrowed ? LendingPalette.accent : .teal)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(borrowed ? "借出" : "歸還")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(event.item).font(.headline)
+                                    if let date = event.at {
+                                        Text(date, format: .dateTime.month().day().hour().minute())
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("裝置當時未校時").foregroundStyle(.secondary)
                                     }
                                 }
-                                .padding(.vertical, 3)
-                                .accessibilityElement(children: .combine)
                             }
+                            .padding(.vertical, 3)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                } else {
+                    LendingCard {
+                        if let error = store.accountError {
+                            Label(error, systemImage: "exclamationmark.circle")
+                        } else {
+                            ProgressView("讀取個人紀錄中")
                         }
                     }
                 }
-                SyncStatusView(store: store)
             }
             .refreshable { await store.refresh() }
         }

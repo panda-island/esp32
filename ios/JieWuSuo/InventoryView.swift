@@ -37,7 +37,7 @@ struct InventoryView: View {
 
     var body: some View {
         NavigationStack {
-            LendingPage(title: "借物所") {
+            LendingPage(title: "借還操作") {
                 OperationSection(store: store, openAccount: openAccount)
                 if let snapshot = store.displaySnapshot {
                     LendingSection(title: "庫存總覽") {
@@ -76,7 +76,7 @@ struct InventoryView: View {
                         }
                         LazyVStack(spacing: 8) {
                             ForEach(items) { item in
-                                LendingCard { LoanItemRow(item: item) }
+                                LendingCard { LoanItemRow(item: item, availabilityOnly: true) }
                             }
                         }
                     }

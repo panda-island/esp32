@@ -42,7 +42,7 @@ a { color: var(--accent); text-underline-offset: .25em; }
 .badge::before { content: ""; width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
 .badge[data-state="loading"], .chip.borrowed { color: var(--amber); background: var(--amber-bg); }
 .badge[data-state="lost"], .chip.overdue { color: var(--danger); background: var(--danger-bg); }
-main { padding-block: clamp(24px, 5vw, 56px) 28px; }
+main { padding-block: clamp(16px, 3vw, 32px) 28px; }
 h1, h2, p { margin: 0; }
 h1 { font-size: clamp(1.8rem, 4.5vw, 3rem); letter-spacing: -.035em; line-height: 1.2; }
 h2 { font-size: 1.2rem; line-height: 1.35; }
@@ -57,10 +57,10 @@ h2 { font-size: 1.2rem; line-height: 1.35; }
 .operation :focus-visible { outline-color: var(--lime); }
 .operation .sub { color: #d4e8dd; }
 .operation-title { color: var(--lime); }
-.operation-status { margin-top: 12px; font-size: clamp(1.3rem, 3.5vw, 1.875rem); font-weight: 800; line-height: 1.35; }
+.operation-status { margin-top: 12px; font-size: clamp(1.5rem, 4vw, 2.35rem); font-weight: 800; line-height: 1.3; }
 .operation-status[data-tone="warning"] { color: #ffe4aa; }
 .session { margin-block: 8px 16px; color: #e7f4ec; }
-.countdown { margin-bottom: 12px; padding: 8px 12px; border: 1px solid #a6c6b7; border-radius: 10px; color: #fff; font-weight: 750; font-variant-numeric: tabular-nums; }
+.countdown { margin-bottom: 12px; padding: 8px 12px; border: 1px solid #a6c6b7; border-radius: 10px; color: #fff; font-size: clamp(1rem, 2.4vw, 1.5rem); font-weight: 750; font-variant-numeric: tabular-nums; }
 .countdown[data-urgent="true"] { background: #ffe4aa; color: #432b0b; }
 .modes, .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .actions { margin-top: 8px; }
@@ -71,6 +71,7 @@ button {
   cursor: pointer; touch-action: manipulation;
 }
 button[aria-pressed="true"] { background: var(--lime); border-color: var(--lime); color: var(--deep); }
+.modes button { min-height: 56px; font: 750 1.125rem/1.25 system-ui, sans-serif; }
 .actions button { color: #e7f4ec; font-weight: 550; border-color: transparent; text-decoration: underline; text-underline-offset: .25em; }
 button:disabled { cursor: default; opacity: .68; }
 button:active:enabled { filter: brightness(.85); }
@@ -156,8 +157,53 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
 </header>
 <main class="wrap">
   <h1>智慧物品借還箱</h1>
-  <p class="sub">先刷使用者卡開門。要登記借出或歸還時，再刷物品卡。關門就結束操作。</p>
-  <details class="panel admin wifi-settings" id="wifi-settings">
+  <p class="sub">選擇借出或歸還模式，再刷使用者卡。</p>
+  <div class="overview">
+    <section class="panel operation" aria-labelledby="operation-title">
+      <h2 id="operation-title" class="operation-title">借還操作</h2>
+      <p id="msg" class="operation-status" role="status" aria-atomic="true">正在連線…</p>
+      <p id="session" class="session">目前模式：—</p>
+      <p id="countdown" class="countdown" role="timer" hidden></p>
+      <div class="modes" role="group" aria-label="借還模式">
+        <button type="button" data-command="borrow" aria-pressed="false" disabled>借出模式</button>
+        <button type="button" data-command="return" aria-pressed="false" disabled>歸還模式</button>
+      </div>
+      <div class="actions">
+        <button type="button" data-command="cancel" disabled>結束操作</button>
+      </div>
+      <p id="feedback" class="feedback" role="status" hidden></p>
+    </section>
+    <section class="panel summary-panel" aria-labelledby="summary-title">
+      <h2 id="summary-title">庫存總覽</h2>
+      <dl class="summary">
+        <div class="metric available"><dt>可借用</dt><dd id="available">—</dd></div>
+        <div class="metric"><dt>借用中</dt><dd id="borrowed">—</dd></div>
+        <div class="metric"><dt>登錄總數</dt><dd id="total">—</dd></div>
+        <div class="metric late"><dt>已逾期</dt><dd id="overdue">—</dd></div>
+      </dl>
+    </section>
+  </div>
+  <section class="panel" aria-labelledby="items-title">
+    <div class="tools">
+      <div><h2 id="items-title">物品清單</h2><p id="count" class="sub">等待裝置資料</p></div>
+      <div class="search"><label for="search">搜尋物品</label><input id="search" type="search" placeholder="品名或分類"></div>
+    </div>
+    <div id="categories" class="categories" aria-label="各分類可借用數量"></div>
+    <p id="items-empty" class="empty">連線後會顯示物品。</p>
+    <table id="item-table" aria-labelledby="items-title" role="table" hidden>
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">品名</th><th role="columnheader" scope="col">分類</th><th role="columnheader" scope="col">狀態</th></tr></thead>
+      <tbody id="items" role="rowgroup"></tbody>
+    </table>
+  </section>
+  <section class="panel admin" id="card-admin" aria-labelledby="admin-title" hidden>
+    <h2 id="admin-title">借還箱管理</h2>
+    <details>
+      <summary>裝置狀態</summary>
+      <p id="hardware" class="tech">等待裝置資料。</p>
+      <p id="last-uid" class="tech"></p>
+      <div class="admin-actions"><button type="button" data-command="clock" disabled>同步本機時間</button></div>
+    </details>
+    <details class="wifi-settings" id="wifi-settings">
     <summary>設定借還箱 Wi-Fi</summary>
     <p id="wifi-status" class="sub" role="status">正在讀取 Wi-Fi 狀態…</p>
     <div class="admin-actions">
@@ -172,49 +218,6 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
     </form>
     <p id="wifi-feedback" class="sub" role="status"></p>
   </details>
-  <div class="overview">
-    <section class="panel operation" aria-labelledby="operation-title">
-      <h2 id="operation-title" class="operation-title">借還操作</h2>
-      <p id="msg" class="operation-status" role="status" aria-atomic="true">正在連線…</p>
-      <p id="session" class="session">目前模式：— · 使用者：—</p>
-      <p id="countdown" class="countdown" role="timer" hidden></p>
-      <div class="modes" role="group" aria-label="借還模式">
-        <button type="button" data-command="borrow" aria-pressed="false" disabled>借出模式</button>
-        <button type="button" data-command="return" aria-pressed="false" disabled>歸還模式</button>
-      </div>
-      <div class="actions">
-        <button type="button" data-command="clock" disabled>同步本機時間</button>
-        <button type="button" data-command="cancel" disabled>結束操作</button>
-      </div>
-      <p id="feedback" class="feedback" role="status" hidden></p>
-    </section>
-    <section class="panel summary-panel" aria-labelledby="summary-title">
-      <h2 id="summary-title">庫存總覽</h2>
-      <dl class="summary">
-        <div class="metric available"><dt>可借用</dt><dd id="available">—</dd></div>
-        <div class="metric"><dt>借用中</dt><dd id="borrowed">—</dd></div>
-        <div class="metric"><dt>登錄總數</dt><dd id="total">—</dd></div>
-        <div class="metric late"><dt>已逾期</dt><dd id="overdue">—</dd></div>
-      </dl>
-      <details>
-        <summary>裝置狀態</summary>
-        <p id="hardware" class="tech">等待裝置資料。</p>
-        <p id="last-uid" class="tech"></p>
-      </details>
-    </section>
-  </div>
-  <section class="panel" aria-labelledby="items-title">
-    <div class="tools">
-      <div><h2 id="items-title">物品清單</h2><p id="count" class="sub">等待裝置資料</p></div>
-      <div class="search"><label for="search">搜尋物品</label><input id="search" type="search" placeholder="品名、分類、借用人或 UID"></div>
-    </div>
-    <div id="categories" class="categories" aria-label="各分類可借用數量"></div>
-    <p id="items-empty" class="empty">連線後會顯示物品。</p>
-    <table id="item-table" aria-labelledby="items-title" role="table" hidden>
-      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">品名／UID</th><th role="columnheader" scope="col">分類</th><th role="columnheader" scope="col">狀態／借用人</th><th role="columnheader" scope="col">應還時間</th></tr></thead>
-      <tbody id="items" role="rowgroup"></tbody>
-    </table>
-  </section>
   <div class="support">
     <section class="panel" aria-labelledby="events-title">
       <h2 id="events-title">最近借還</h2><p class="sub">顯示最近 20 筆成功紀錄。</p>
@@ -224,9 +227,8 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
       <h2 id="people-title">使用者額度</h2><p class="sub">已借件數／可借上限</p>
       <p id="people-empty" class="empty">尚無使用者資料。</p><ul id="people" class="plain" hidden></ul>
     </section>
-  </div>
-  <section class="panel admin" id="card-admin" aria-labelledby="admin-title" hidden>
-    <h2 id="admin-title">RFID 卡片管理</h2>
+    </div>
+    <h3>RFID 卡片管理</h3>
     <p class="sub">刷卡讀取 UID 後新增，或從清單選卡編輯。讀取 UID 時會暫停一般借還掃描。</p>
     <div class="admin-actions">
       <button type="button" id="admin-capture">刷卡取得 UID</button>
@@ -359,10 +361,10 @@ function renderInventory() {
   const overdue = i => Boolean(i.borrower && i.due && i.due < now);
   const lateCount = items.filter(overdue).length;
   // Keep lists stable while polling, including when keyboard focus is elsewhere on the page.
-  const signature = JSON.stringify([items, people, events, query, lateCount]);
+  const showAdmin = !$('card-admin').hidden;
+  const signature = JSON.stringify([items, showAdmin ? [people, events] : null, query, lateCount]);
   if (signature === lastView) return;
   lastView = signature;
-  const owners = new Map(people.map(p => [p.uid, p.name]));
   const groups = new Map(), loans = new Map();
   for (const item of items) {
     const group = groups.get(item.category) || {available:0, total:0};
@@ -376,25 +378,27 @@ function renderInventory() {
   setText('borrowed', String(borrowed));
   setText('total', String(items.length));
   setText('overdue', String(lateCount));
-  const matched = items.filter(i => [i.name, i.uid, i.category, owners.get(i.borrower) || '']
+  const matched = items.filter(i => [i.name, i.category]
     .some(value => value.toLowerCase().includes(query)));
   setText('count', query ? '找到 ' + matched.length + ' 件' : '共 ' + items.length + ' 件物品');
   $('categories').innerHTML = Array.from(groups, ([name, g]) =>
     '<span class="chip">' + esc(name) + ' 可借 ' + g.available + '／' + g.total + '</span>').join('');
   $('items').innerHTML = matched.map(i => {
-    const late = overdue(i), owner = owners.get(i.borrower) || i.borrower;
+    const late = overdue(i);
     const tag = late ? '已逾期' : i.borrower ? '借用中' : '可借用';
     const tone = late ? 'overdue' : i.borrower ? 'borrowed' : '';
-    const due = i.borrower ? (i.due ? time(i.due) : '未設定') : '—';
-    return '<tr role="row"><td role="cell"><strong>' + esc(i.name) + '</strong><small>' + esc(i.uid) + '</small></td>' +
+    return '<tr role="row"><td role="cell"><strong>' + esc(i.name) + '</strong></td>' +
       '<td role="cell" data-label="分類">' + esc(i.category) + '</td>' +
-      '<td role="cell" data-label="狀態"><span class="chip ' + tone + '">' + tag + '</span>' +
-      (i.borrower ? '<span class="item-owner">' + esc(owner) + '</span>' : '') + '</td>' +
-      '<td role="cell" data-label="應還時間" class="' + (late ? 'due' : '') + '">' + esc(due) + '</td></tr>';
+      '<td role="cell" data-label="狀態"><span class="chip ' + tone + '">' + tag + '</span></td></tr>';
   }).join('');
   $('item-table').hidden = !matched.length;
   $('items-empty').hidden = Boolean(matched.length);
   setText('items-empty', items.length ? '找不到符合的物品。' : '尚未登錄物品。');
+  if (!showAdmin) {
+    setList('people', '');
+    setList('events', '');
+    return;
+  }
   setList('people', people.map(p => '<li class="member"><strong>' + esc(p.name) +
     '</strong><span>' + (loans.get(p.uid) || 0) + '／' + p.quota + ' 件</span></li>').join(''));
   setList('events', events.slice().reverse().map(e =>
@@ -417,7 +421,8 @@ function render(d) {
     labels[d.status] || '請依借還流程刷卡';
   setText('msg', message);
   $('msg').dataset.tone = warnings.has(d.status) ? 'warning' : '';
-  setText('session', '目前模式：' + (d.returning ? '歸還' : '借出') + ' · 使用者：' + (d.activeName || '尚未辨識'));
+  setText('session', '目前模式：' + (d.returning ? '歸還' : '借出') +
+    (typeof d.doorOpen === 'boolean' ? ' · 箱門' + (d.doorOpen ? '已開啟' : '已關閉') : ''));
   setText('hardware', '讀卡器：' + (d.readerOk ? '已偵測' : '未偵測') +
     ' · 時間：' + (d.clockOk ? '已同步' : '等待校時') +
     ' · 解鎖輸出：' + (d.relayEnabled ? (d.unlockOutput ? '開啟' : '關閉') : '未啟用') +
@@ -576,6 +581,7 @@ function openCardAdmin() {
   $('strip-count').value = data.savedPixelCount ?? '';
   for (const id of ['strip-feedback', 'capture-feedback', 'admin-feedback']) setText(id, '');
   $('card-admin').hidden = false;
+  renderInventory();
   $('connection').setAttribute('aria-expanded', 'true');
   $('admin-capture').focus();
 }
@@ -643,6 +649,9 @@ $('admin-close').addEventListener('click', async () => {
   }
   captureWaiting = false;
   $('card-admin').hidden = true;
+  $('wifi-settings').open = false;
+  $('wifi-password').value = '';
+  renderInventory();
   $('connection').setAttribute('aria-expanded', 'false');
   $('connection').focus();
 });
@@ -735,7 +744,7 @@ async function refreshWiFi() {
     }
   } catch {
     if (generation === wifiGeneration) {
-      setText('wifi-status', routerConnected ? '已連上路由器。若設定熱點已關閉，手機可切回平常使用的 Wi-Fi。' :
+      setText('wifi-status', routerConnected ? '路由器先前已連線。請確認箱上面板仍連著借還箱熱點。' :
         '設定頁暫時連不上，請確認手機仍連著借還箱熱點。');
     }
   } finally {

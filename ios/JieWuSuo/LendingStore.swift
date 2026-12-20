@@ -119,7 +119,7 @@ final class LendingStore {
                 if let name = status?.name {
                     try ReadToken.save(attempt.proof, binding: true)
                     isBound = true
-                    profile = LoanProfile(name: name, items: [], quota: nil)
+                    profile = LoanProfile(name: name, items: [], quota: nil, events: nil)
                     pairing = nil
                     registrationSyncing = false
                     remindersAllowed = await reminders.isAllowed()
