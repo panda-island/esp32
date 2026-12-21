@@ -88,7 +88,6 @@ std::string newEventId() {
 String status="READY", activeUid, lastUid, lastScanUid, line;
 bool returning=false, readerOk=false, storageOk=false;
 std::atomic<bool> ntpReady{false};
-uint32_t nextReaderRetry = 0;
 bool relayConfigured = false;
 DoorMonitor door;
 bool relayActiveLow = false;
@@ -551,7 +550,6 @@ void initializeReader() {
   delay(50);
   const byte version = reader.PCD_ReadRegister(MFRC522::VersionReg);
   readerOk = version != 0 && version != 0xFF;
-  nextReaderRetry=millis()+3000;
   Serial.printf("RC522 version: 0x%02X (%s)\n", version, readerOk ? "detected" : "NOT detected");
 }
 void resetReader() {
@@ -565,10 +563,7 @@ void resetReader() {
 }
 bool recoverReaderAfterRelaySwitch() {
   if (relayReleased.exchange(false)) scheduleReaderRecovery(true);
-  if (!readerRecoveryPending) {
-    if (!readerOk && !relayOn.load() && int32_t(millis()-nextReaderRetry)>=0) resetReader();
-    return false;
-  }
+  if (!readerRecoveryPending) return false;
   if (uint32_t(millis() - readerRecoveryAt) >= READER_SETTLE_MS) {
     readerRecoveryPending = false;
     Serial.println(recoveringAfterRelease ? "RFID_AUTO_RESET: relay released"
