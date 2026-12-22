@@ -85,7 +85,7 @@ std::string newEventId() {
           static_cast<unsigned long>(esp_random()),static_cast<unsigned long>(esp_random()));
  return id;
 }
-String status="READY", activeUid, lastUid, lastScanUid, line;
+String status="READY", activeUid, lastUid, lastScanUid, lastUserBeepUid, line;
 bool returning=false, readerOk=false, storageOk=false;
 std::atomic<bool> ntpReady{false};
 bool relayConfigured = false;
@@ -96,9 +96,10 @@ std::atomic<bool> relayReleased{false};
 bool readerRecoveryPending = false;
 bool recoveringAfterRelease = false;
 uint32_t readerRecoveryAt = 0;
-uint32_t lastRelayReaderResetAt = 0;
 constexpr uint32_t READER_SETTLE_MS = 150;
-constexpr uint32_t POST_RESET_UNKNOWN_CARD_MS = 500;
+constexpr uint32_t USER_CARD_FEEDBACK_MS = RELAY_MS + 2500;
+uint32_t lastUserBeepAt = 0;
+bool userBeepRecorded = false;
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t cardProbeAt=0;
@@ -316,6 +317,10 @@ void stopBuzzer() {
   else if (buzzerTimer) esp_timer_stop(buzzerTimer);
   buzzerOff();
 }
+void beepForCard() {
+  beepOnce();
+  if (BUZZER_ENABLED) Serial.println("RFID_BEEP");
+}
 // The timer callback runs independently of the web/reader loop.
 void lockTimeout(void*) {
   relayReleased.store(true);
@@ -509,18 +514,20 @@ void scan(const String& uid){
   if (!stillWaiting) return;
   capturedUid = uid;
   lastUid = uid;
+  beepForCard();
   Serial.println("UID: " + uid + " (registration)");
   return;
  }
  expireSession();
  lastUid=uid;Serial.println("UID: "+uid);
- if(!storageOk){announce("STORAGE_ERROR");return;}
+ if(!storageOk){beepForCard();announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
  CloudSync::Pairing pairing{};
  if(activeUid.isEmpty() && !doorBusy() && !relayOn.load() && CloudSync::readPairing(pairing)){
-  if(pairing.registrationName[0]){registerCloudCard(pairing,uid);return;}
-  if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
+  if(pairing.registrationName[0]){beepForCard();registerCloudCard(pairing,uid);return;}
+  if(p<0){beepForCard();announce("PAIRING_NEEDS_USER_CARD");return;}
   if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str(),model.people[p].issue.c_str())){
+   beepForCard();
    startSuccessFlash();
    announce("PAIRING_CARD_SENT");
   }
@@ -528,6 +535,11 @@ void scan(const String& uid){
  }
  if(p>=0){
   if(door.isOpen() || relayOn.load())return;
+  if(userBeepRecorded && uid == lastUserBeepUid && millis() - lastUserBeepAt < USER_CARD_FEEDBACK_MS)return;
+  lastUserBeepAt = millis();
+  lastUserBeepUid = uid;
+  userBeepRecorded = true;
+  beepForCard();
   const uint32_t unlockAt = millis();
   if(!unlockDoor()){cancel("LOCK_ERROR");return;}
   waitingForDoor = DOOR_SENSOR_ENABLED && relayOn.load();
@@ -542,10 +554,17 @@ void scan(const String& uid){
   announce("IDENTIFIED");
   return;
  }
- if(model.item(uid.c_str())<0){announce("UNKNOWN_CARD");return;}
- if(activeUid.isEmpty()){announce("NO_USER");return;}
+ const int item = model.item(uid.c_str());
+ if(item<0){
+  if(userBeepRecorded && millis() - lastUserBeepAt < USER_CARD_FEEDBACK_MS)return;
+  beepForCard();
+  announce("UNKNOWN_CARD");
+  return;
+ }
  if(waitingForDoor)return;
-  const size_t itemIndex = model.item(uid.c_str());
+ beepForCard();
+ if(activeUid.isEmpty()){announce("NO_USER");return;}
+  const size_t itemIndex = item;
   const Item previous = model.items[itemIndex];
   std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
  if(result=="BORROWED"||result=="RETURNED"){
@@ -590,7 +609,6 @@ bool recoverReaderAfterRelaySwitch() {
                                          : "RFID_AUTO_RESET: relay energized");
     resetReader();
     missingCardProbes = 0;
-    lastRelayReaderResetAt = millis();
     return relayReleased.load();
   }
   return true;
@@ -626,14 +644,6 @@ void readPresentedCard() {
   if (uid == lastScanUid) return;
   lastScanUid = uid;
   missingCardProbes = 0;
-  if (storageOk && !captureArmed && !CloudSync::pairingActive() && !doorBlocksOperation()) {
-    const bool userCard = model.person(uid.c_str()) >= 0;
-    if (userCard && (relayOn.load() || door.isOpen())) return;
-    const bool recentlyReset = lastRelayReaderResetAt != 0 &&
-                               millis() - lastRelayReaderResetAt < POST_RESET_UNKNOWN_CARD_MS;
-    if (recentlyReset && !userCard && model.item(uid.c_str()) < 0) return;
-  }
-  if (!doorBlocksOperation()) beepOnce();
   scan(uid);
 }
 void startSetupAp() {
