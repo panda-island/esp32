@@ -97,9 +97,8 @@ bool readerRecoveryPending = false;
 bool recoveringAfterRelease = false;
 uint32_t readerRecoveryAt = 0;
 constexpr uint32_t READER_SETTLE_MS = 150;
-constexpr uint32_t USER_CARD_FEEDBACK_MS = RELAY_MS + 2500;
-uint32_t lastUserBeepAt = 0;
-bool userBeepRecorded = false;
+constexpr uint32_t USER_CARD_REPEAT_GUARD_MS = RELAY_MS + 3000;
+uint32_t lastUserAcceptedAt = 0;
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t cardProbeAt=0;
@@ -520,12 +519,12 @@ void scan(const String& uid){
  }
  expireSession();
  lastUid=uid;Serial.println("UID: "+uid);
- if(!storageOk){beepForCard();announce("STORAGE_ERROR");return;}
+ if(!storageOk){announce("STORAGE_ERROR");return;}
  int p=model.person(uid.c_str());
  CloudSync::Pairing pairing{};
  if(activeUid.isEmpty() && !doorBusy() && !relayOn.load() && CloudSync::readPairing(pairing)){
   if(pairing.registrationName[0]){beepForCard();registerCloudCard(pairing,uid);return;}
-  if(p<0){beepForCard();announce("PAIRING_NEEDS_USER_CARD");return;}
+  if(p<0){announce("PAIRING_NEEDS_USER_CARD");return;}
   if(CloudSync::submitCard(pairing,uid,model.people[p].name.c_str(),model.people[p].issue.c_str())){
    beepForCard();
    startSuccessFlash();
@@ -535,13 +534,12 @@ void scan(const String& uid){
  }
  if(p>=0){
   if(door.isOpen() || relayOn.load())return;
-  if(userBeepRecorded && uid == lastUserBeepUid && millis() - lastUserBeepAt < USER_CARD_FEEDBACK_MS)return;
-  lastUserBeepAt = millis();
-  lastUserBeepUid = uid;
-  userBeepRecorded = true;
-  beepForCard();
+  if(uid == lastUserBeepUid && millis() - lastUserAcceptedAt < USER_CARD_REPEAT_GUARD_MS)return;
   const uint32_t unlockAt = millis();
   if(!unlockDoor()){cancel("LOCK_ERROR");return;}
+  lastUserAcceptedAt = unlockAt;
+  lastUserBeepUid = uid;
+  beepForCard();
   waitingForDoor = DOOR_SENSOR_ENABLED && relayOn.load();
   if(waitingForDoor)door.permitOpening(unlockAt);
   activeUid=uid;
@@ -556,14 +554,13 @@ void scan(const String& uid){
  }
  const int item = model.item(uid.c_str());
  if(item<0){
-  if(userBeepRecorded && millis() - lastUserBeepAt < USER_CARD_FEEDBACK_MS)return;
-  beepForCard();
+  if(!lastUserBeepUid.isEmpty() && millis() - lastUserAcceptedAt < USER_CARD_REPEAT_GUARD_MS)return;
   announce("UNKNOWN_CARD");
   return;
  }
  if(waitingForDoor)return;
- beepForCard();
  if(activeUid.isEmpty()){announce("NO_USER");return;}
+ beepForCard();
   const size_t itemIndex = item;
   const Item previous = model.items[itemIndex];
   std::string result=model.transact(activeUid.c_str(),uid.c_str(),returning,epochNow());
