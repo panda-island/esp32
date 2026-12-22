@@ -36,6 +36,7 @@ final class LendingStore {
     @ObservationIgnored private var isReadingOperation = false
     @ObservationIgnored private var operationRequestID: String?
     @ObservationIgnored private var operationRequestDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var operationSnapshotTask: Task<Void, Never>?
     #if RFID_REMOTE_PUSH
     private var uploadedPushToken: String?
     var pushRegistered: Bool { uploadedPushToken != nil }
@@ -243,7 +244,12 @@ final class LendingStore {
                 let hasNewSnapshot = state.snapshotRevision.map { $0 > (snapshot?.revision ?? 0) } ?? false
                 let legacyTransaction = state.snapshotRevision == nil && state.online && state.status != previous?.status &&
                     (state.status == "BORROWED" || state.status == "RETURNED")
-                if hasNewSnapshot || legacyTransaction { await refresh() }
+                if (hasNewSnapshot || legacyTransaction) && operationSnapshotTask == nil {
+                    operationSnapshotTask = Task {
+                        await refresh()
+                        operationSnapshotTask = nil
+                    }
+                }
             }
         } catch {
             guard !Task.isCancelled else { return }

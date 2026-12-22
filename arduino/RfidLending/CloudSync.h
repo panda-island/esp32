@@ -55,6 +55,8 @@ namespace CloudSync {
 static constexpr uint32_t OPERATION_POLL_MS = 2500;
 static constexpr uint32_t OPERATION_CHANGE_MS = 300;
 static constexpr uint32_t SNAPSHOT_RETRY_MS = 15000;
+static constexpr uint32_t COMMAND_POLL_MS = 1200;
+static constexpr uint16_t CLOUD_TIMEOUT_MS = 3000;
 static QueueHandle_t pending = nullptr;
 struct Card {
   char id[33];
@@ -72,6 +74,9 @@ static QueueHandle_t operationCommand = nullptr;
 static QueueHandle_t cardDeletion = nullptr;
 static String pairingURL;
 static String operationURL;
+// The cloud task owns this connection. All requests target the same HTTPS origin.
+static WiFiClientSecure cloudSocket;
+static HTTPClient cloudHTTP;
 
 static bool online() {
   return WiFi.status() == WL_CONNECTED && time(nullptr) >= 1704067200;
@@ -79,18 +84,21 @@ static bool online() {
 
 static int request(const String& url, const String* payload, String* response = nullptr) {
   if (!online()) return -1;
-  WiFiClientSecure socket;
-  socket.setCACert(RFID_CLOUD_CA);
-  socket.setHandshakeTimeout(8);
-  HTTPClient http;
-  http.setConnectTimeout(5000);
-  http.setTimeout(5000);
-  if (!http.begin(socket, url)) return -1;
-  http.addHeader("Authorization", String("Bearer ") + RFID_CLOUD_WRITE_TOKEN);
-  if (payload) http.addHeader("Content-Type", "application/json");
-  const int code = payload ? http.PUT(*payload) : http.GET();
-  if (response && code == 200 && http.getSize() >= 0 && http.getSize() <= 512) *response = http.getString();
-  http.end();
+  if (!cloudHTTP.begin(cloudSocket, url)) return -1;
+  cloudHTTP.addHeader("Authorization", String("Bearer ") + RFID_CLOUD_WRITE_TOKEN);
+  if (payload) cloudHTTP.addHeader("Content-Type", "application/json");
+  const uint32_t started = millis();
+  const int code = payload ? cloudHTTP.PUT(*payload) : cloudHTTP.GET();
+  if (response && code == 200 && cloudHTTP.getSize() >= 0 && cloudHTTP.getSize() <= 512) {
+    *response = cloudHTTP.getString();
+  }
+  cloudHTTP.end();
+  const uint32_t elapsed = millis() - started;
+  if (code < 0 || elapsed >= 1200) {
+    Serial.printf("CLOUD_HTTP: %s status=%d elapsed=%lu ms\n",
+        url == operationURL ? "operation" : url == RFID_CLOUD_SNAPSHOT_URL ? "snapshot" : "pairing",
+        code, static_cast<unsigned long>(elapsed));
+  }
   return code;
 }
 
@@ -192,14 +200,25 @@ static bool takeModeCommand(ModeCommand& command) {
 }
 
 static void worker(void*) {
+  cloudSocket.setCACert(RFID_CLOUD_CA);
+  cloudSocket.setHandshakeTimeout(3);
+  cloudHTTP.setReuse(true);
+  cloudHTTP.setConnectTimeout(CLOUD_TIMEOUT_MS);
+  cloudHTTP.setTimeout(CLOUD_TIMEOUT_MS);
   String* snapshot = nullptr;
   Card card{};
   uint32_t lastPoll = millis() - OPERATION_POLL_MS;
   uint32_t lastReportedRevision = 0;
   uint32_t lastUpload = millis() - SNAPSHOT_RETRY_MS;
   for (;;) {
+    if (!online()) {
+      cloudSocket.stop();
+      updatePairing(JsonVariantConst());
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
+    }
     if (!card.id[0]) xQueueReceive(pairingCard, &card, 0);
-    if (card.id[0] && online()) {
+    if (card.id[0]) {
       JsonDocument document;
       document["id"] = card.id;
       if (card.error) {
@@ -224,7 +243,7 @@ static void worker(void*) {
     OperationState state{};
     const uint32_t pollElapsed = millis() - lastPoll;
     if (xQueuePeek(operationState, &state, 0) == pdTRUE &&
-        (pollElapsed >= OPERATION_POLL_MS ||
+        (pollElapsed >= (state.sessionActive || state.doorOpen ? COMMAND_POLL_MS : OPERATION_POLL_MS) ||
          (state.revision != lastReportedRevision && pollElapsed >= OPERATION_CHANGE_MS))) {
       pollOperation(state);
       lastReportedRevision = state.revision;

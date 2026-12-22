@@ -73,7 +73,7 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
     }
 
     func operation(_ connection: ServerConnection, token: String) async throws -> BoxOperation? {
-        let (data, status) = try await send(connection.endpoint("operation"), token: token)
+        let (data, status) = try await send(connection.endpoint("operation"), token: token, timeout: 4)
         switch status {
         case 200: return try decode(BoxOperation.self, from: data)
         case 404: return nil
@@ -108,9 +108,9 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
     }
 
     private func send(_ url: URL, token: String, method: String = "GET",
-                      attempt: CardPairing? = nil, body: Data? = nil) async throws -> (Data, Int) {
+                      attempt: CardPairing? = nil, body: Data? = nil, timeout: TimeInterval = 10) async throws -> (Data, Int) {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: 10)
+                                 timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
