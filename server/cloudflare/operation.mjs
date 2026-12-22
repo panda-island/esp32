@@ -94,12 +94,16 @@ export async function handleOperation(request, env, device, reader, helpers) {
             if (!binding && !(await isAuthorized(authorization, env.RFID_READ_TOKEN))) {
                 return respond(401, { error: "unauthorized" });
             }
-            const row = await prepare("SELECT * FROM box_operation WHERE device=?", device).first();
+            const row = await prepare(
+                "SELECT o.*, json_extract(s.payload, '$.revision') AS snapshot_revision " +
+                "FROM box_operation o LEFT JOIN snapshots s USING(device) WHERE o.device=?", device
+            ).first();
             if (!row) return respond(404, { error: "reader_update_required" });
             const ownSession = binding && row.session_until > now && row.session_subject === binding.subject;
             return respond(200, {
                 mode: row.mode, status: row.status, updatedAt: row.updated_at,
                 online: row.updated_at > now - freshSeconds, sessionUntil: row.session_until,
+                snapshotRevision: row.snapshot_revision,
                 doorUntil: row.door_until,
                 doorOpen: row.door_open == null ? null : Boolean(row.door_open),
                 waitingForDoor: row.waiting_for_door == null ? null : Boolean(row.waiting_for_door),

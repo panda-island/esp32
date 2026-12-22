@@ -107,6 +107,7 @@ const response = await worker.fetch(new Request(base + "snapshot", {
     headers: { Authorization: "Bearer " + env.RFID_READ_TOKEN }
 }), env);
 const snapshot = await response.json();
+assert.equal(Math.floor(snapshot.revision / 1000), snapshot.syncedAt);
 assert.equal(snapshot.people, undefined);
 assert.deepEqual(snapshot.events, []);
 assert.equal(snapshot.items[0].due, null);
@@ -144,6 +145,8 @@ async function reportDoor(status, doorRemaining, remaining = 0) {
 const warning = await reportDoor("DOOR_CLOSE_WARNING", 5);
 assert.equal(warning.status, "DOOR_CLOSE_WARNING");
 assert.equal(warning.doorUntil, warning.updatedAt + 5);
+assert.equal(warning.snapshotRevision,
+    JSON.parse(sqlite.prepare("SELECT payload FROM snapshots").get().payload).revision);
 const bindingProof = "f".repeat(64);
 const proofDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bindingProof));
 sqlite.prepare("INSERT INTO bindings VALUES (?, ?, ?, ?)").run(

@@ -140,7 +140,7 @@ final class LendingStore {
                 }
                 pairingReady = status?.ready == true
                 registrationSyncing = status?.syncing == true
-                try await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(1))
             }
             throw ConnectionError.pairingExpired
         } catch {
@@ -204,10 +204,10 @@ final class LendingStore {
 
     func monitorOperation() async {
         while !Task.isCancelled {
-            await refreshOperation()
+            if !isSendingOperation { await refreshOperation() }
             let followingRound = boxOperation?.online == true &&
                 (boxOperation?.doorOpen == true || boxOperation?.sessionUntil != nil)
-            do { try await Task.sleep(for: .seconds(followingRound || isSendingOperation ? 1 : 2)) } catch { return }
+            do { try await Task.sleep(for: .seconds(followingRound ? 1 : 2)) } catch { return }
         }
     }
 
@@ -239,9 +239,11 @@ final class LendingStore {
                 case .expired: finishOperationRequest(message: "借還箱未在時限內確認，請稍後再試。")
                 }
             }
-            if let state, state.online, state.status != previous?.status,
-               state.status == "BORROWED" || state.status == "RETURNED" {
-                await refresh()
+            if let state {
+                let hasNewSnapshot = state.snapshotRevision.map { $0 > (snapshot?.revision ?? 0) } ?? false
+                let legacyTransaction = state.snapshotRevision == nil && state.online && state.status != previous?.status &&
+                    (state.status == "BORROWED" || state.status == "RETURNED")
+                if hasNewSnapshot || legacyTransaction { await refresh() }
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -276,7 +278,13 @@ final class LendingStore {
             var body = parameters
             body["id"] = id
             try await client.command(connection, proof: ReadToken.load(binding: true), parameters: body)
-            await refreshOperation()
+            let fastUntil = ContinuousClock.now + .seconds(5)
+            while operationRequestID == id {
+                try Task.checkCancellation()
+                await refreshOperation()
+                guard operationRequestID == id else { return }
+                try await Task.sleep(for: ContinuousClock.now < fastUntil ? .milliseconds(400) : .seconds(1))
+            }
         } catch {
             guard operationRequestID == id else { return }
             finishOperationRequest(message: (error as? ConnectionError)?.errorDescription ?? "未能確認送出，請查看借還箱狀態。")

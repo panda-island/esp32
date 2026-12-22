@@ -15,6 +15,7 @@ struct BoxOperation: Decodable {
     let mode: BorrowMode
     let status: String
     let online: Bool
+    let snapshotRevision: Int64?
     let sessionUntil: Date?
     let doorUntil: Date?
     let doorOpen: Bool?

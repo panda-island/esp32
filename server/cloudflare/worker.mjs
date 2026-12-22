@@ -126,7 +126,8 @@ async function publicSnapshot(payload, token) {
         if (!subject || typeof event.eventId !== "string" || !/^[a-f0-9]{32}$/.test(event.eventId)) return [];
         return [{ id: event.eventId, subject, action: event.action, item: event.item, at: timestamp(event.at) }];
     }) : [];
-    const snapshot = { syncedAt: Math.floor(Date.now() / 1000), items, events, people: Array.from(subjects.values()) };
+    const revision = Date.now();
+    const snapshot = { syncedAt: Math.floor(revision / 1000), revision, items, events, people: Array.from(subjects.values()) };
     if (payload.activityVersion === 1) snapshot.activityIDs = activity.map(event => event.id);
     if (issuedCards) snapshot.issuanceVersion = 1;
     return { snapshot, activity };
@@ -407,9 +408,9 @@ export default {
             if (reading) {
                 const row = await DB.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(device).first();
                 if (!row) return respond(404, { error: "no_snapshot" });
-                const { syncedAt, items } = JSON.parse(row.payload);
+                const { syncedAt, revision, items } = JSON.parse(row.payload);
                 const now = Math.floor(Date.now() / 1000);
-                return respond(200, { syncedAt, items: items.map(({ id, name, category, borrower, due, borrowed }) => {
+                return respond(200, { syncedAt, revision, items: items.map(({ id, name, category, borrower, due, borrowed }) => {
                     const isBorrowed = borrowed ?? Boolean(borrower);
                     return { id, name, category, borrowed: isBorrowed,
                         overdue: isBorrowed && due != null && due < now,

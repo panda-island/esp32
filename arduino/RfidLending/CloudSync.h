@@ -52,6 +52,9 @@ struct OperationState {
 #include <utility>
 
 namespace CloudSync {
+static constexpr uint32_t OPERATION_POLL_MS = 2500;
+static constexpr uint32_t OPERATION_CHANGE_MS = 300;
+static constexpr uint32_t SNAPSHOT_RETRY_MS = 15000;
 static QueueHandle_t pending = nullptr;
 struct Card {
   char id[33];
@@ -191,9 +194,9 @@ static bool takeModeCommand(ModeCommand& command) {
 static void worker(void*) {
   String* snapshot = nullptr;
   Card card{};
-  uint32_t lastPoll = millis() - 5000;
+  uint32_t lastPoll = millis() - OPERATION_POLL_MS;
   uint32_t lastReportedRevision = 0;
-  uint32_t lastUpload = millis() - 15000;
+  uint32_t lastUpload = millis() - SNAPSHOT_RETRY_MS;
   for (;;) {
     if (!card.id[0]) xQueueReceive(pairingCard, &card, 0);
     if (card.id[0] && online()) {
@@ -213,7 +216,7 @@ static void worker(void*) {
       Serial.printf("CLOUD_CARD_BINDING: %d\n", status);
       if (status == 204 || (status >= 400 && status < 500)) {
         card = {};
-        lastPoll = millis() - 5000;
+        lastPoll = millis() - OPERATION_POLL_MS;
       } else {
         vTaskDelay(pdMS_TO_TICKS(1500));
       }
@@ -221,18 +224,19 @@ static void worker(void*) {
     OperationState state{};
     const uint32_t pollElapsed = millis() - lastPoll;
     if (xQueuePeek(operationState, &state, 0) == pdTRUE &&
-        (pollElapsed >= 5000 || (state.revision != lastReportedRevision && pollElapsed >= 750))) {
+        (pollElapsed >= OPERATION_POLL_MS ||
+         (state.revision != lastReportedRevision && pollElapsed >= OPERATION_CHANGE_MS))) {
       pollOperation(state);
       lastReportedRevision = state.revision;
       lastPoll = millis();
     }
     String* newer = nullptr;
-    if (xQueueReceive(pending, &newer, pdMS_TO_TICKS(250)) == pdTRUE) {
+    if (xQueueReceive(pending, &newer, pdMS_TO_TICKS(100)) == pdTRUE) {
       delete snapshot;
       snapshot = newer;
-      lastUpload = millis() - 15000;
+      lastUpload = millis() - SNAPSHOT_RETRY_MS;
     }
-    if (snapshot && online() && millis() - lastUpload >= 15000) {
+    if (snapshot && online() && millis() - lastUpload >= SNAPSHOT_RETRY_MS) {
       const int status = request(RFID_CLOUD_SNAPSHOT_URL, snapshot);
       Serial.printf("CLOUD_SYNC: %d\n", status);
       lastUpload = millis();

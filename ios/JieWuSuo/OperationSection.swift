@@ -90,7 +90,7 @@ struct OperationSection: View {
                     }
                 }
                 if let mode = store.requestedMode {
-                    ProgressView("等待借還箱切換至\(mode.title)")
+                    ProgressView("正在切換至\(mode.title)…")
                         .font(.subheadline)
                 } else if !store.isBound {
                     Button("前往綁定使用者卡", systemImage: "person.crop.circle.badge.plus", action: openAccount)
