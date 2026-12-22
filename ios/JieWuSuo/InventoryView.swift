@@ -6,7 +6,6 @@ struct InventoryView: View {
     let openAccount: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
     @State private var filter: Filter = .all
 
@@ -76,7 +75,8 @@ struct InventoryView: View {
                                 }
                             }
                         }
-                        LazyVStack(spacing: 8) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top),
+                                                 count: dynamicTypeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
                             ForEach(items) { item in
                                 LendingCard { LoanItemRow(item: item, availabilityOnly: true) }
                             }
@@ -87,18 +87,16 @@ struct InventoryView: View {
                     SyncStatusView(store: store)
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 4) {
+            .overlay(alignment: .top) {
                 if isActive, let result = store.recentResult {
                     LoanResultBanner(event: result)
                         .id(result.eventID)
                         .frame(maxWidth: 570)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 4)
-                        .transition(.opacity)
+                        .allowsHitTesting(false)
                 }
             }
-            .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.3),
-                       value: store.recentResult?.eventID)
             .searchable(text: $searchText, prompt: "搜尋名稱或類別")
             .refreshable {
                 async let operation: Void = store.refreshOperation()

@@ -23,6 +23,9 @@ struct JieWuSuoApp: App {
                 .sensoryFeedback(.success, trigger: store.recentResult?.eventID) { _, eventID in
                     scenePhase == .active && eventID != nil
                 }
+                .sensoryFeedback(.selection, trigger: store.confirmedModeChange) { _, commandID in
+                    scenePhase == .active && commandID != nil
+                }
                 #if RFID_REMOTE_PUSH
                 .onReceive(NotificationCenter.default.publisher(for: PushRegistration.didRegister)) { _ in
                     Task { await store.uploadPushRegistration() }

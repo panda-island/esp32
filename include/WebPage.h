@@ -242,9 +242,9 @@ footer { border-top: 1px solid var(--line); padding-block: 16px 24px; color: var
       <label>名稱<input id="admin-name" required maxlength="48"></label>
       <label id="admin-category-row">物品分類<input id="admin-category" maxlength="48"></label>
       <label id="admin-quota-row" hidden>使用者借用額度<input id="admin-quota" type="number" min="1" max="20" step="1"></label>
-      <label id="admin-loan-hours-row" hidden>借用期限（小時）
-        <input id="admin-loan-hours" type="number" min="1" max="8760" step="1" aria-describedby="admin-loan-hours-help">
-        <small id="admin-loan-hours-help">下次借出起生效，24 小時為 1 天。</small>
+      <label id="admin-loan-minutes-row" hidden>借用期限（分鐘）
+        <input id="admin-loan-minutes" type="number" min="1" max="525600" step="1" aria-describedby="admin-loan-minutes-help">
+        <small id="admin-loan-minutes-help">下次借出起生效，最短 1 分鐘，1 天為 1440 分鐘。</small>
       </label>
       <label id="admin-due-row" hidden>本次應還時間
         <input id="admin-due" type="datetime-local" aria-describedby="admin-due-help">
@@ -300,27 +300,17 @@ const formatter = new Intl.DateTimeFormat('zh-TW', {
 });
 const time = epoch => formatter.format(new Date(epoch * 1000));
 let data = null, online = false, pending = false, reading = null, lastView = '';
-let sessionDeadline = 0;
 let doorDeadline = 0;
 const autoClockIntervalMs = 30 * 60 * 1000;
 const autoClockRetryMs = 60 * 1000;
 let nextAutoClockAt = 0, lastClockOk = null;
 function updateCountdown() {
   const timer = $('countdown');
-  timer.hidden = !online || (!doorDeadline && !sessionDeadline);
+  timer.hidden = !online || !doorDeadline;
   if (timer.hidden) return;
-  const now = performance.now();
-  const seconds = Math.max(0, Math.ceil((sessionDeadline - now) / 1000));
-  const doorSeconds = Math.max(0, Math.ceil((doorDeadline - now) / 1000));
-  const cardText = sessionDeadline && seconds ? '刷物品卡剩 ' + seconds + ' 秒' : '';
-  if (doorDeadline) {
-    timer.dataset.urgent = String(doorSeconds <= 5);
-    const doorText = doorSeconds ? (doorSeconds <= 5 ? '請關門 · 剩 ' : '關門倒數 · 剩 ') + doorSeconds + ' 秒' : '請立即關門';
-    setText('countdown', cardText ? doorText + '｜' + cardText : doorText);
-  } else {
-    timer.dataset.urgent = String(seconds <= 3);
-    setText('countdown', cardText || '刷物品卡時間已到');
-  }
+  const seconds = Math.max(0, Math.ceil((doorDeadline - performance.now()) / 1000));
+  timer.dataset.urgent = String(seconds <= 5);
+  setText('countdown', seconds ? '關門倒數 · 剩 ' + seconds + ' 秒' : '請立即關門');
 }
 function setText(id, value) {
   if ($(id).textContent !== value) $(id).textContent = value;
@@ -350,7 +340,6 @@ function connection(isOnline) {
 }
 function showConnectionLost() {
   connection(false);
-  sessionDeadline = 0;
   doorDeadline = 0;
   updateCountdown();
   setText('msg', '裝置斷線，正在自動重連');
@@ -421,13 +410,17 @@ function render(d) {
   setText('strip-state', '目前使用 ' + d.pixelCount + ' 顆' +
     (d.savedPixelCount !== d.pixelCount ? ' · 已設定 ' + d.savedPixelCount + ' 顆，重啟後生效' : ''));
   updateCapture(d);
-  sessionDeadline = d.sessionRemainingMs > 0 && !(d.unlockOutput && d.doorOpen === false)
-    ? performance.now() + d.sessionRemainingMs : 0;
-  doorDeadline = d.doorOpen && (d.doorRemainingMs > 0 || d.status === 'DOOR_CLOSE_WARNING')
-    ? performance.now() + (d.doorRemainingMs || 0) : 0;
+  if (d.doorOpen && (d.doorRemainingMs > 0 || d.status === 'DOOR_CLOSE_WARNING')) {
+    const observedDeadline = performance.now() + d.doorRemainingMs;
+    doorDeadline = doorDeadline ? Math.min(doorDeadline, observedDeadline) : observedDeadline;
+  } else {
+    doorDeadline = 0;
+  }
   const message = d.captureRemainingMs > 0 ? '正在讀取登錄用卡片' :
     d.status === 'IDENTIFIED' && d.unlockOutput && !d.doorOpen ? '身分已確認，請開門' :
     d.status === 'IDENTIFIED' && d.doorOpen ? '要登記借還請刷物品卡，也可直接關門' :
+    (d.status === 'BORROWED' || d.status === 'RETURNED') && d.sessionRemainingMs > 0
+      ? labels[d.status] + '，可繼續刷其他物品卡' :
     labels[d.status] || '請依借還流程刷卡';
   setText('msg', message);
   $('msg').dataset.tone = warnings.has(d.status) ? 'warning' : '';
@@ -562,7 +555,7 @@ function showCardFields(reset = true) {
     $('admin-name').value = (item || person)?.name || '';
     $('admin-category').value = item?.category || '';
     $('admin-quota').value = person?.quota ?? (adding ? 3 : '');
-    $('admin-loan-hours').value = person?.loanHours ?? 168;
+    $('admin-loan-minutes').value = person?.loanMinutes ?? 10080;
     const currentDue = localDateTime(item?.due);
     $('admin-due').value = currentDue;
     dueEdit = showDue ? { value: currentDue, borrower: item.borrower, previousDue: item.due } : null;
@@ -576,9 +569,9 @@ function showCardFields(reset = true) {
   $('admin-quota-row').hidden = !showQuota;
   $('admin-quota').disabled = !showQuota;
   $('admin-quota').required = showQuota;
-  $('admin-loan-hours-row').hidden = !showQuota;
-  $('admin-loan-hours').disabled = !showQuota;
-  $('admin-loan-hours').required = showQuota;
+  $('admin-loan-minutes-row').hidden = !showQuota;
+  $('admin-loan-minutes').disabled = !showQuota;
+  $('admin-loan-minutes').required = showQuota;
   $('admin-due-row').hidden = !showDue;
   $('admin-due').disabled = !showDue;
   setText('admin-save', adding ? '新增卡片' : '儲存修改');
@@ -696,7 +689,7 @@ $('card-form').addEventListener('submit', event => {
     action: newCardUid ? 'add' : 'edit', uid, kind: $('admin-kind').value,
     name: $('admin-name').value, category: $('admin-category').value, quota: $('admin-quota').value,
   };
-  if (!$('admin-loan-hours').disabled) fields.loanHours = $('admin-loan-hours').value;
+  if (!$('admin-loan-minutes').disabled) fields.loanMinutes = $('admin-loan-minutes').value;
   if (!$('admin-due').disabled && dueEdit && $('admin-due').value !== dueEdit.value) {
     const due = new Date($('admin-due').value).getTime() / 1000;
     if (!Number.isSafeInteger(due) || due < 1704067200 || due > 4102444800) {

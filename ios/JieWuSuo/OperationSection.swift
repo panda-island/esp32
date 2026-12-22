@@ -14,7 +14,8 @@ struct OperationSection: View {
                     modeControls(state)
                 }
                 OperationStatusCard(state: state, unavailable: store.operationUnavailable,
-                                    loaded: store.operationLoaded, bound: store.isBound)
+                                    loaded: store.operationLoaded, bound: store.isBound,
+                                    closingDeadline: store.closingDeadline)
                 if !store.isBound {
                     Button("綁定使用者卡", systemImage: "person.crop.circle.badge.plus", action: openAccount)
                         .buttonStyle(.borderedProminent)

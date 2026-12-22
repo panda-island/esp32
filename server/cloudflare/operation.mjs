@@ -13,7 +13,8 @@ const freshSeconds = 20;
 
 export async function handleOperation(request, env, device, reader, helpers) {
     const { respond, isAuthorized, hash, readSnapshot } = helpers;
-    const now = Math.floor(Date.now() / 1000);
+    const serverTime = Date.now() / 1000;
+    const now = Math.floor(serverTime);
     const authorization = request.headers.get("authorization");
     const proof = authorization?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const prepare = (sql, ...values) => env.DB.prepare(sql).bind(...values);
@@ -29,6 +30,7 @@ export async function handleOperation(request, env, device, reader, helpers) {
                 data.remaining < 0 || data.remaining > 30 ||
                 (data.doorRemaining != null && (!Number.isInteger(data.doorRemaining) ||
                     data.doorRemaining < 0 || data.doorRemaining > 30)) ||
+                (data.doorDeadlineMs != null && (!Number.isSafeInteger(data.doorDeadlineMs) || !data.doorRemaining)) ||
                 (data.remaining > 0 && !Number.isInteger(data.sessionUntil)) ||
                 ((data.sessionId != null || data.sessionSubject != null) &&
                     (data.remaining === 0 || typeof data.sessionId !== "string" || !commandID.test(data.sessionId) ||
@@ -39,6 +41,9 @@ export async function handleOperation(request, env, device, reader, helpers) {
                 return respond(400, { error: "invalid_operation" });
             }
             const sessionUntil = data.remaining > 0 ? Math.min(data.sessionUntil, now + data.remaining) : null;
+            const doorUntil = data.doorRemaining == null ? null : data.doorDeadlineMs == null
+                ? now + data.doorRemaining
+                : Math.min(data.doorDeadlineMs / 1000, serverTime + data.doorRemaining);
             const state = await prepare(
                 `INSERT INTO box_operation(device, mode, status, session_until, updated_at, can_register, door_until,
                     registration_supported, card_deletion_supported, door_open, waiting_for_door, session_id, session_subject)
@@ -53,7 +58,7 @@ export async function handleOperation(request, env, device, reader, helpers) {
                  RETURNING command_id, command_mode, command_until, command_result, command_proof, command_session`,
                 device, data.mode, statuses.has(data.status) ? data.status : "READY", sessionUntil, now,
                 data.canRegister === true ? 1 : 0,
-                data.doorRemaining == null ? null : now + data.doorRemaining,
+                doorUntil,
                 data.registrationSupported === false ? 0 : (data.registrationSupported === true || data.canRegister === true ? 1 : null),
                 data.cardDeletionSupported === true ? 1 : 0,
                 data.doorOpen == null ? null : Number(data.doorOpen),
@@ -101,7 +106,7 @@ export async function handleOperation(request, env, device, reader, helpers) {
             if (!row) return respond(404, { error: "reader_update_required" });
             const ownSession = binding && row.session_until > now && row.session_subject === binding.subject;
             return respond(200, {
-                mode: row.mode, status: row.status, updatedAt: row.updated_at,
+                mode: row.mode, status: row.status, updatedAt: row.updated_at, serverTime,
                 online: row.updated_at > now - freshSeconds, sessionUntil: row.session_until,
                 snapshotRevision: row.snapshot_revision,
                 doorUntil: row.door_until,

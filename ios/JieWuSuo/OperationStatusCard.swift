@@ -5,15 +5,13 @@ struct OperationStatusCard: View {
     let unavailable: Bool
     let loaded: Bool
     let bound: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let closingDeadline: ContinuousClock.Instant?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            let now = timeline.date
-            let session = seconds(until: state?.sessionUntil, now: now)
-            let door = seconds(until: state?.doorUntil, now: now)
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            let door = closingSeconds
             let urgent = state?.online == true && state?.doorUntil != nil && door <= 5
-            let prompt = prompt(session: session, urgent: urgent)
+            let prompt = prompt(urgent: urgent, door: door)
             LendingCard {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
@@ -22,12 +20,8 @@ struct OperationStatusCard: View {
                             .font(.title3.bold())
                             .contentTransition(.opacity)
                     }
-                    if let state, state.online {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) { timers(state: state, session: session, door: door) }
-                                .fixedSize(horizontal: true, vertical: false)
-                            VStack(alignment: .leading, spacing: 8) { timers(state: state, session: session, door: door) }
-                        }
+                    if state?.online == true && state?.doorUntil != nil {
+                        timer("關門", seconds: door, symbol: "door.left.hand.open", warning: urgent)
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: prompt.title)
@@ -35,21 +29,10 @@ struct OperationStatusCard: View {
         }
     }
 
-    @ViewBuilder private func timers(state: BoxOperation, session: Int, door: Int) -> some View {
-        if session > 0 && state.waitingForDoor != true {
-            timer("刷卡", seconds: session, symbol: "wave.3.right", warning: session <= 3)
-        }
-        if state.doorUntil != nil {
-            timer("關門", seconds: door, symbol: "door.left.hand.open", warning: door <= 5)
-        }
-    }
-
     private func timer(_ title: String, seconds: Int, symbol: String, warning: Bool) -> some View {
         Label {
             Text("\(title) \(seconds) 秒")
                 .monospacedDigit()
-                .contentTransition(reduceMotion ? .opacity : .numericText(countsDown: true))
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: seconds)
         } icon: {
             Image(systemName: symbol)
                 .accessibilityHidden(true)
@@ -61,11 +44,13 @@ struct OperationStatusCard: View {
         .background((warning ? Color.orange : LendingPalette.accent).opacity(0.14), in: Capsule())
     }
 
-    private func seconds(until date: Date?, now: Date) -> Int {
-        date.map { max(0, Int(ceil($0.timeIntervalSince(now)))) } ?? 0
+    private var closingSeconds: Int {
+        guard let closingDeadline else { return 0 }
+        let duration = ContinuousClock.now.duration(to: closingDeadline)
+        return max(0, Int(duration.components.seconds) + (duration.components.attoseconds > 0 ? 1 : 0))
     }
 
-    private func prompt(session: Int, urgent: Bool) -> (title: String, icon: String, warning: Bool) {
+    private func prompt(urgent: Bool, door: Int) -> (title: String, icon: String, warning: Bool) {
         if unavailable { return ("暫時無法更新箱子狀態", "wifi.exclamationmark", true) }
         guard let state else {
             return (loaded ? "等待借還箱上線" : "正在連線", "wifi", false)
@@ -77,13 +62,15 @@ struct OperationStatusCard: View {
             return ("請關門", "exclamationmark.triangle.fill", true)
         case "LOCK_ERROR", "STORAGE_ERROR", "SAVE_FAILED", "READER_UNAVAILABLE",
              "QUOTA_REACHED", "WRONG_OWNER", "NOT_BORROWED", "UNAVAILABLE",
-             "UNKNOWN_CARD", "UNKNOWN_ITEM":
+             "UNKNOWN_CARD", "UNKNOWN_ITEM", "NO_USER", "PAIRING_NEEDS_USER_CARD":
             return (state.guidance, "exclamationmark.circle.fill", true)
         default: break
         }
         if urgent { return ("請關門", "exclamationmark.triangle.fill", true) }
-        if state.waitingForDoor == true && session > 0 { return ("請開門", "door.left.hand.open", false) }
-        if session > 0 { return ("請刷物品卡", "wave.3.right", false) }
+        if state.waitingForDoor == true { return ("請開門", "door.left.hand.open", false) }
+        if state.sessionUntil != nil && (state.doorUntil == nil || door > 0) {
+            return ("請刷物品卡", "wave.3.right", false)
+        }
         if state.doorOpen == true { return ("請關門", "door.left.hand.open", false) }
         if !bound { return ("請先綁定使用者卡", "person.crop.circle", false) }
         switch state.status {

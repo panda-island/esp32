@@ -18,6 +18,7 @@ struct BoxOperation: Decodable {
     let snapshotRevision: Int64?
     let sessionUntil: Date?
     let doorUntil: Date?
+    let serverTime: Date?
     let doorOpen: Bool?
     let waitingForDoor: Bool?
     let cancellableSession: String?
@@ -49,12 +50,16 @@ struct BoxOperation: Decodable {
             return doorUntil == nil ? "\(success)。下一筆請先刷使用者卡。" : "\(success)，請關門。"
         case "TIMEOUT": return "刷物品卡時間已到，請重新刷使用者卡。"
         case "QUOTA_REACHED": return "已達借用上限。"
-        case "WRONG_OWNER", "NOT_BORROWED": return "這張物品卡無法用於這筆歸還。"
-        case "UNAVAILABLE": return "這個物品目前借用中。"
-        case "UNKNOWN_CARD", "UNKNOWN_ITEM": return "這張卡尚未登錄，請確認卡片。"
+        case "WRONG_OWNER": return "歸還失敗。請刷原借用人的使用者卡。"
+        case "NOT_BORROWED": return "歸還失敗。這個物品目前沒有借出。"
+        case "UNAVAILABLE": return "借出失敗。這個物品已借出。"
+        case "UNKNOWN_CARD": return "這張卡未登錄。"
+        case "UNKNOWN_ITEM": return "找不到這張物品卡。"
         case "PAIRING_NEEDS_USER_CARD", "PAIRING_CARD_SENT": return "請依照「我的帳號」的提示完成綁定。"
         case "READER_UNAVAILABLE": return "借還箱目前讀不到感應器，請聯絡管理員。"
-        case "LOCK_ERROR", "STORAGE_ERROR", "SAVE_FAILED": return "借還箱發生錯誤，請聯絡管理員。"
+        case "LOCK_ERROR": return "門鎖未解鎖。請聯絡管理員。"
+        case "STORAGE_ERROR": return "箱內儲存異常，暫停借還。"
+        case "SAVE_FAILED": return "紀錄未儲存。請再刷一次物品卡。"
         case "IDENTIFIED": return "請到借還箱確認刷卡狀態。"
         default: return "請到借還箱刷使用者卡。要登記借還時，再刷物品卡。"
         }

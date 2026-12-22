@@ -28,6 +28,8 @@ final class LendingStore {
     private(set) var requestedMode: BorrowMode?
     private(set) var isEndingOperation = false
     private(set) var recentResult: LoanEvent?
+    private(set) var confirmedModeChange: String?
+    private(set) var closingDeadline: ContinuousClock.Instant?
     var isSendingOperation: Bool { requestedMode != nil || isEndingOperation }
 
     private let client = SnapshotClient()
@@ -241,12 +243,20 @@ final class LendingStore {
             try Task.checkCancellation()
             let previous = boxOperation
             boxOperation = state
+            if let state, state.online, state.doorOpen != false, let doorUntil = state.doorUntil {
+                let candidate = ContinuousClock.now + .seconds(max(0, doorUntil.timeIntervalSince(state.serverTime ?? .now)))
+                closingDeadline = previous?.doorUntil == nil ? candidate : min(closingDeadline ?? candidate, candidate)
+            } else if let state, state.doorOpen == false || state.doorUntil == nil {
+                closingDeadline = nil
+            }
             operationLoaded = true
             operationUnavailable = false
             if let id = operationRequestID, state?.commandID == id, let result = state?.result {
                 switch result {
                 case .pending: break
-                case .applied: finishOperationRequest(message: nil)
+                case .applied:
+                    if requestedMode != nil { confirmedModeChange = id }
+                    finishOperationRequest(message: nil)
                 case .busy: finishOperationRequest(message: "借還箱狀態已變更，請確認畫面後再試。")
                 case .expired: finishOperationRequest(message: "借還箱未在時限內確認，請稍後再試。")
                 }

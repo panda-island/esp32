@@ -125,7 +125,6 @@ constexpr uint8_t RED_ERROR_FLASH_COUNT = 3;
 uint32_t errorFlashAt = 0;
 bool errorFlashActive = false;
 bool timeoutFlash = false;
-constexpr uint32_t SESSION_WARNING_MS = 3000;
 uint32_t statusChangedAt = 0;
 bool waitingForDoor = false;
 uint32_t sessionRemainingMs();
@@ -147,18 +146,24 @@ void announce(const String& s) {
 }
 bool validUid(const String& s){if(s.length()!=8 && s.length()!=14 && s.length()!=20)return false;for(char c:s)if(!isxdigit(static_cast<unsigned char>(c)))return false;return true;}
 bool validText(const String& s){if(s.length()<1||s.length()>48)return false;for(char c:s)if(static_cast<unsigned char>(c)<32)return false;return true;}
-bool readLoanHours(JsonObjectConst person, int& hours) {
-  const JsonVariantConst value = person["loanHours"];
-  if (value.isNull()) { hours=DEFAULT_LOAN_HOURS; return true; }
-  if (!value.is<int>()) return false;
-  hours=value.as<int>();
-  return validLoanHours(hours);
+bool readLoanMinutes(JsonObjectConst person, int& minutes) {
+  const JsonVariantConst value = person["loanMinutes"];
+  if (!value.isNull()) {
+    if (!value.is<int>()) return false;
+    minutes = value.as<int>();
+    return validLoanMinutes(minutes);
+  }
+  const JsonVariantConst legacy = person["loanHours"];
+  if (legacy.isNull()) { minutes = DEFAULT_LOAN_MINUTES; return true; }
+  if (!legacy.is<int>() || legacy.as<int>() < 1 || legacy.as<int>() > MAX_LOAN_MINUTES / 60) return false;
+  minutes = legacy.as<int>() * 60;
+  return true;
 }
 void encode(JsonDocument& d, bool internal = false){
  d["version"]=1; JsonArray ps=d["people"].to<JsonArray>();
- for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanHours"]=p.loanHours;if(internal && !p.issue.empty())o["issue"]=p.issue;}
+ for(const auto& p:model.people){JsonObject o=ps.add<JsonObject>();o["uid"]=p.uid;o["name"]=p.name;o["quota"]=p.quota;o["loanMinutes"]=p.loanMinutes;if(internal && !p.issue.empty())o["issue"]=p.issue;}
  JsonArray is=d["items"].to<JsonArray>();
- for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;if(internal && !i.due && i.pendingHours)o["pendingHours"]=i.pendingHours;}
+ for(const auto& i:model.items){JsonObject o=is.add<JsonObject>();o["uid"]=i.uid;o["name"]=i.name;o["category"]=i.category;o["borrower"]=i.borrower;o["due"]=i.due;if(internal && !i.due && i.pendingMinutes)o["pendingMinutes"]=i.pendingMinutes;}
  JsonArray es=d["events"].to<JsonArray>();for(const auto& e:events){JsonObject o=es.add<JsonObject>();o["action"]=e.action;o["user"]=e.user;o["item"]=e.item;o["at"]=e.at;o["uptime"]=e.uptime;
   if(!e.id.empty()){o["eventId"]=e.id;o["userUid"]=e.userUid;if(internal && !e.issue.empty())o["issue"]=e.issue;}
  }
@@ -205,16 +210,19 @@ bool load(){
  Model next;
  for(JsonObject o:d["people"].as<JsonArray>()){
   String uid=o["uid"].as<String>(), name=o["name"].as<String>();int quota=o["quota"]|0;
-  int hours;
-  if(!validUid(uid)||!validText(name)||!readLoanHours(o,hours)||!next.addPerson({uid.c_str(),name.c_str(),quota,hours,o["issue"] | ""}))return false;
+  int minutes;
+  if(!validUid(uid)||!validText(name)||!readLoanMinutes(o,minutes)||!next.addPerson({uid.c_str(),name.c_str(),quota,minutes,o["issue"] | ""}))return false;
  }
  for(JsonObject o:d["items"].as<JsonArray>()){
   String uid=o["uid"].as<String>(),name=o["name"].as<String>(),cat=o["category"].as<String>(),owner=o["borrower"].as<String>();int64_t due=o["due"].as<int64_t>();
   if(!validUid(uid)||!validText(name)||!validText(cat)||(!owner.isEmpty()&&next.person(owner.c_str())<0)||due<0||!next.addItem({uid.c_str(),name.c_str(),cat.c_str(),owner.c_str(),due}))return false;
   const int ownerIndex=next.person(owner.c_str());
-  const int pending=o["pendingHours"] | (!due && ownerIndex>=0 ? next.people[ownerIndex].loanHours : 0);
-  if(pending && (!validLoanHours(pending) || owner.isEmpty() || due))return false;
-  next.items.back().pendingHours=pending;
+  const int legacyPending = o["pendingHours"] | 0;
+  if (legacyPending < 0 || legacyPending > MAX_LOAN_MINUTES / 60) return false;
+  const int fallback = !due && ownerIndex >= 0 ? next.people[ownerIndex].loanMinutes : 0;
+  const int pending = o["pendingMinutes"] | (legacyPending ? legacyPending * 60 : fallback);
+  if(pending && (!validLoanMinutes(pending) || owner.isEmpty() || due))return false;
+  next.items.back().pendingMinutes=pending;
  }
  if(d["events"].size()>20)return false;
  for(JsonObject o:d["events"].as<JsonArray>())events.push_back({o["action"].as<std::string>(),o["user"].as<std::string>(),o["item"].as<std::string>(),o["at"].as<int64_t>(),o["uptime"].as<uint32_t>(),o["eventId"] | "",o["userUid"] | "",o["issue"] | ""});
@@ -241,10 +249,6 @@ void updateStatusLeds() {
   const uint32_t now = millis();
   const bool waitingForUser = readerOk && storageOk && activeUid.isEmpty();
   uint32_t color = activeUid.isEmpty() ? off : white;
-  const uint32_t remainingMs = sessionRemainingMs();
-  if (remainingMs > 0 && remainingMs <= SESSION_WARNING_MS) {
-    color = ((SESSION_WARNING_MS - remainingMs) / 250) % 2 == 0 ? yellow : off;
-  }
 
   const uint32_t successElapsed = now - successFlashAt;
   if (successFlashActive && successElapsed >= 6 * 180) successFlashActive = false;
@@ -392,7 +396,8 @@ const char* doorStatus() {
   if (door.activeAlarm() == DoorMonitor::Alarm::HeldOpen) return "DOOR_HELD_ALARM";
   if (door.activeAlarm() == DoorMonitor::Alarm::Forced) return "DOOR_ALARM";
   if (door.needsClosing()) return "DOOR_CLOSE_REQUIRED";
-  if (door.isAuthorizedOpen() && doorRemainingMs() <= DOOR_WARNING_MS) return "DOOR_CLOSE_WARNING";
+  if (door.isAuthorizedOpen() && doorRemainingMs() <= DOOR_WARNING_MS && !errorFlashActive)
+    return "DOOR_CLOSE_WARNING";
   return "";
 }
 const char* displayedStatus() {
@@ -403,13 +408,15 @@ const char* displayedStatus() {
 }
 uint32_t sessionRemainingMs() {
   if (activeUid.isEmpty()) return 0;
+  if (door.isAuthorizedOpen()) return doorRemainingMs();
+  const uint32_t limit = waitingForDoor ? RELAY_MS : DOOR_OPEN_MS;
   const uint32_t elapsed = millis() - userScanAt;
-  return elapsed < SESSION_MS ? SESSION_MS - elapsed : 0;
+  return elapsed < limit ? limit - elapsed : 0;
 }
 void expireSession() {
   if (waitingForDoor && !relayOn.load() && !door.hasOpeningPermit()) {
     cancel("DOOR_NOT_OPENED");
-  } else if (!activeUid.isEmpty() && sessionRemainingMs() == 0) {
+ } else if (!waitingForDoor && !activeUid.isEmpty() && sessionRemainingMs() == 0) {
     cancel("TIMEOUT");
   }
 }
@@ -486,7 +493,7 @@ void registerCloudCard(const CloudSync::Pairing& pairing, const String& uid) {
   if (model.item(uid.c_str()) >= 0) error = "item_card";
   else if (model.person(uid.c_str()) >= 0) error = "already_registered";
   else if (!validUid(uid) || !validText(name)) error = "save_failed";
-  else if (!model.addPerson({uid.c_str(), name, 3, DEFAULT_LOAN_HOURS, newEventId()})) error = "capacity";
+  else if (!model.addPerson({uid.c_str(), name, 3, DEFAULT_LOAN_MINUTES, newEventId()})) error = "capacity";
   else if (!save()) {
     model.people.pop_back();
     error = "save_failed";
@@ -579,7 +586,6 @@ void scan(const String& uid){
      if(full)events.insert(events.begin(),std::move(oldest));
      announce("SAVE_FAILED");return;
    }
-  activeUid=""; // inventory completion does not extend the unlock window
   startSuccessFlash();
  }
  announce(result.c_str());
@@ -775,9 +781,9 @@ void serialCommand(const String& input){
  if(!validText(name)){Serial.println("ERROR: name must be 1..48 UTF-8 bytes");return;}
  Model before=model;bool ok=false;
  if(cmd=="user"){
-  int hours;
-  if(!readLoanHours(d.as<JsonObjectConst>(),hours)){Serial.println("ERROR: loanHours must be an integer from 1 to 8760");return;}
-  ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3,hours,newEventId()});
+  int minutes;
+  if(!readLoanMinutes(d.as<JsonObjectConst>(),minutes)){Serial.println("ERROR: loanMinutes must be an integer from 1 to 525600");return;}
+  ok=model.addPerson({uid.c_str(),name.c_str(),d["quota"]|3,minutes,newEventId()});
  }
  else {String cat=d["category"].as<String>();if(validText(cat))ok=model.addItem({uid.c_str(),name.c_str(),cat.c_str(),"",0});}
  if(!ok){Serial.println("ERROR: duplicate UID, invalid quota/category or capacity reached");return;}
@@ -1012,7 +1018,7 @@ void manageRegisteredCard() {
           return;
         }
         item.due = due;
-        item.pendingHours = 0;
+        item.pendingMinutes = 0;
       }
       item.name = name.c_str();
       item.category = category.c_str();
@@ -1023,21 +1029,21 @@ void manageRegisteredCard() {
       sendCardEditResult(400, "借用額度須為 1～20 的整數。");
       return;
     }
-    int64_t loanHours = adding ? DEFAULT_LOAN_HOURS : model.people[personIndex].loanHours;
-    if (server.hasArg("loanHours") && (!readDecimal(server.arg("loanHours"), 4, loanHours) ||
-        !validLoanHours(static_cast<int>(loanHours)))) {
-      sendCardEditResult(400, "借用期限須為 1～8760 小時的整數。");
+    int64_t loanMinutes = adding ? DEFAULT_LOAN_MINUTES : model.people[personIndex].loanMinutes;
+    if (server.hasArg("loanMinutes") && (!readDecimal(server.arg("loanMinutes"), 6, loanMinutes) ||
+        !validLoanMinutes(static_cast<int>(loanMinutes)))) {
+      sendCardEditResult(400, "借用期限須為 1～525600 分鐘的整數。");
       return;
     }
     if (adding) {
-      if (!model.addPerson({uid.c_str(), name.c_str(), static_cast<int>(quota), static_cast<int>(loanHours), newEventId()})) {
+      if (!model.addPerson({uid.c_str(), name.c_str(), static_cast<int>(quota), static_cast<int>(loanMinutes), newEventId()})) {
         sendCardEditResult(409, "使用者卡已達 20 張上限。");
         return;
       }
     } else {
       model.people[personIndex].name = name.c_str();
       model.people[personIndex].quota = quota;
-      model.people[personIndex].loanHours = loanHours;
+      model.people[personIndex].loanMinutes = loanMinutes;
     }
   }
   if (!save()) {
@@ -1057,15 +1063,15 @@ void repairOfflineLoanDueDates() {
  std::vector<size_t> repaired;
  for(size_t i=0; i<model.items.size(); ++i) {
    Item& item=model.items[i];
-   if(!item.borrower.empty() && !item.due && item.pendingHours>0) {
-     item.due=epochNow()+int64_t(item.pendingHours)*3600;
+   if(!item.borrower.empty() && !item.due && item.pendingMinutes>0) {
+     item.due=epochNow()+int64_t(item.pendingMinutes)*60;
      repaired.push_back(i);
    }
  }
  if(repaired.empty())return;
  // The on-disk representation only needs either an absolute due date or a pending duration.
  if(save()) {
-   for(size_t i:repaired)model.items[i].pendingHours=0;
+   for(size_t i:repaired)model.items[i].pendingMinutes=0;
  } else {
    for(size_t i:repaired)model.items[i].due=0;
  }

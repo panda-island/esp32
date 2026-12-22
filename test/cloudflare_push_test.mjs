@@ -228,7 +228,10 @@ assert.equal((await cancelRound(otherAuth)).status, 409);
 assert.equal((await cancelRound(personalAuth, "4".repeat(32))).status, 409);
 assert.equal((await cancelRound(personalAuth)).status, 202);
 assert.equal((await readerPhoneState({ ...reading, sessionId: "4".repeat(32) })).command, null);
-const command = (await readerPhoneState({ ...reading, doorOpen: true, waitingForDoor: false, doorRemaining: 20 })).command;
+const preciseDeadline = Date.now() - 500 + 20_000;
+const command = (await readerPhoneState({ ...reading, doorOpen: true, waitingForDoor: false, doorRemaining: 20,
+    doorDeadlineMs: preciseDeadline })).command;
+assert.equal((await phoneState(personalAuth)).doorUntil, preciseDeadline / 1000);
 assert.equal(command.id, cancelID);
 assert.equal(command.cancelSession, sessionId);
 assert.equal(command.subject, bound.id);

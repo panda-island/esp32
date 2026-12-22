@@ -8,7 +8,7 @@ const panel = source.split('R"HTML(')[1].split(')HTML"')[0];
 const config = readFileSync(new URL("include/Config.h", root), "utf8");
 const setting = name => Number(config.match(new RegExp(`\\b${name}\\s*=\\s*(\\d+)`))[1]);
 const times = {
-    relay: setting("RELAY_MS"), session: setting("SESSION_MS"), door: setting("DOOR_OPEN_MS"),
+    relay: setting("RELAY_MS"), door: setting("DOOR_OPEN_MS"),
     warning: setting("DOOR_WARNING_MS"), grace: setting("DOOR_ALARM_DELAY_MS"), alarm: setting("DOOR_ALARM_MS"),
     message: setting("IDLE_MESSAGE_MS")
 };
@@ -24,8 +24,8 @@ function freshBox() {
         doorOpen: false, openedAt: null, alarm: null, forcedUntil: 0, unlockUntil: 0, sessionUntil: 0,
         captureUntil: 0, disconnectedUntil: 0, pixelCount: 10, savedPixelCount: 10, events: [],
         people: [
-            { uid: "11111111", name: "測試使用者 A", quota: 1, loanHours: 168 },
-            { uid: "22222222", name: "測試使用者 B", quota: 3, loanHours: 168 }
+            { uid: "11111111", name: "測試使用者 A", quota: 1, loanMinutes: 10080 },
+            { uid: "22222222", name: "測試使用者 B", quota: 3, loanMinutes: 10080 }
         ],
         items: [
             { uid: "AAAA0001", name: "無線耳機", category: "音訊", borrower: "", due: 0 },
@@ -34,10 +34,10 @@ function freshBox() {
     };
 }
 
-function endRound(status, lock = true) {
+function endRound(status) {
     box.active = "";
     box.sessionUntil = 0;
-    if (lock) box.unlockUntil = 0;
+    box.unlockUntil = 0;
     setStatus(status);
 }
 
@@ -93,7 +93,7 @@ function scan(uid) {
         if (box.doorOpen || now() < box.unlockUntil) return;
         box.active = uid;
         box.unlockUntil = now() + times.relay;
-        box.sessionUntil = now() + times.session;
+        box.sessionUntil = now() + times.relay;
         setStatus("IDENTIFIED");
         return;
     }
@@ -110,10 +110,10 @@ function scan(uid) {
         return;
     }
     item.borrower = box.returning ? "" : box.active;
-    item.due = box.returning ? 0 : epoch() + borrower.loanHours * 3600;
+    item.due = box.returning ? 0 : epoch() + borrower.loanMinutes * 60;
     const action = box.returning ? "RETURNED" : "BORROWED";
     box.events = [...box.events, { action, user: borrower.name, item: item.name, at: epoch(), uptime: 0 }].slice(-20);
-    endRound(action, false);
+    setStatus(action);
 }
 
 function simulate(command, value) {
@@ -122,7 +122,7 @@ function simulate(command, value) {
     case "open":
         if (box.doorOpen) break;
         box.doorOpen = true;
-        if (now() < box.unlockUntil) box.openedAt = now();
+        if (now() < box.unlockUntil) { box.openedAt = now(); box.sessionUntil = box.openedAt + times.door; }
         else {
             box.alarm = "forced";
             box.forcedUntil = now() + times.alarm;
@@ -191,10 +191,10 @@ function editCard(fields) {
         else items.push({ uid, name, category, borrower: "", due: 0 });
     } else {
         const quota = fields.get("quota");
-        const loanHours = fields.get("loanHours") ?? String(person?.loanHours ?? 168);
-        if (!inRange(quota, 20) || !inRange(loanHours, 8760)) return [400, "借用額度或期限無效。"];
+        const loanMinutes = fields.get("loanMinutes") ?? String(person?.loanMinutes ?? 10080);
+        if (!inRange(quota, 20) || !inRange(loanMinutes, 525600)) return [400, "借用額度或期限無效。"];
         if (!person && people.length >= 20) return [409, "使用者卡已達 20 張上限。"];
-        const values = { name, quota: Number(quota), loanHours: Number(loanHours) };
+        const values = { name, quota: Number(quota), loanMinutes: Number(loanMinutes) };
         if (person) Object.assign(person, values);
         else people.push({ uid, ...values });
     }

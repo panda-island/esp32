@@ -49,6 +49,7 @@ struct OperationState {
 #include <new>
 #include <mbedtls/md.h>
 #include <time.h>
+#include <sys/time.h>
 #include <utility>
 
 namespace CloudSync {
@@ -131,8 +132,13 @@ static void pollOperation(const OperationState& state) {
     updatePairing(JsonVariantConst());
     return;
   }
-  const uint32_t elapsed = millis() - state.sessionStartedAt;
-  const uint32_t remaining = state.sessionActive && elapsed < SESSION_MS ? (SESSION_MS + 999 - elapsed) / 1000 : 0;
+  const uint32_t nowMs = millis();
+  const uint32_t age = nowMs - state.doorOpenedAt;
+  const uint32_t doorMs = state.doorCounting && age < DOOR_OPEN_MS ? DOOR_OPEN_MS - age : 0;
+  const uint32_t elapsed = nowMs - state.sessionStartedAt;
+  const uint32_t limit = state.waitingForDoor ? RELAY_MS : DOOR_OPEN_MS;
+  const uint32_t sessionMs = state.doorCounting ? doorMs : elapsed < limit ? limit - elapsed : 0;
+  const uint32_t remaining = state.sessionActive ? (sessionMs + 999) / 1000 : 0;
   JsonDocument document;
   document["mode"] = state.returning ? "return" : "borrow";
   document["status"] = state.status;
@@ -143,8 +149,10 @@ static void pollOperation(const OperationState& state) {
   document["doorOpen"] = state.doorOpen;
   document["waitingForDoor"] = state.waitingForDoor;
   if (state.doorCounting) {
-    const uint32_t age = millis() - state.doorOpenedAt;
-    document["doorRemaining"] = age < DOOR_OPEN_MS ? (DOOR_OPEN_MS - age + 999) / 1000 : 0;
+    timeval clock{};
+    gettimeofday(&clock, nullptr);
+    document["doorRemaining"] = (doorMs + 999) / 1000;
+    if (doorMs) document["doorDeadlineMs"] = int64_t(clock.tv_sec) * 1000 + clock.tv_usec / 1000 + doorMs;
   }
   if (remaining) {
     document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
