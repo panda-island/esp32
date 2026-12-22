@@ -362,8 +362,14 @@ async function handlePairing(request, env, device, action) {
 }
 
 export default {
-    async scheduled(_event, env) {
-        await Promise.all([sendActivityNotifications(env, { scheduled: true }), sendDueNotifications(env)]);
+    async scheduled(event, env) {
+        const scheduledAt = event.scheduledTime;
+        const reminders = sendDueNotifications(env, scheduledAt == null ? undefined : Math.floor(scheduledAt / 1000));
+        if (scheduledAt == null || Math.floor(scheduledAt / 60_000) % 5 === 0) {
+            await Promise.all([sendActivityNotifications(env, { scheduled: true }), reminders]);
+        } else {
+            await reminders;
+        }
     },
     async fetch(request, env, ctx) {
         const url = new URL(request.url);

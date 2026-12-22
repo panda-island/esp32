@@ -49,6 +49,7 @@ const env = {
     APNS_PRIVATE_KEY: Buffer.from(await crypto.subtle.exportKey("pkcs8", privateKey)).toString("base64")
 };
 const notifications = [];
+const reminderBodies = [];
 let simulateFailure = false;
 globalThis.fetch = async (url, request) => {
     assert.match(url, /^https:\/\/api\.push\.apple\.com\/3\/device\//);
@@ -57,6 +58,7 @@ globalThis.fetch = async (url, request) => {
     assert.equal(body.aps.sound, "default");
     if (simulateFailure) return Response.json({ reason: "ServiceUnavailable" }, { status: 503 });
     notifications.push([new URL(url).pathname.split("/").at(-1), body.aps.alert.title]);
+    if (body.aps.alert.title === "借用物品即將到期") reminderBodies.push(body.aps.alert.body);
     return new Response();
 };
 
@@ -127,10 +129,13 @@ await worker.scheduled({}, env);
 assert.deepEqual(notifications.slice(4), [["a".repeat(64), "歸還成功"]]);
 assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM push_activity").get().count, 0);
 
-await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: now() + 3600 }] });
-await worker.scheduled({}, env);
-await worker.scheduled({}, env);
-assert.deepEqual(notifications.slice(5), [["a".repeat(64), "借用物品即將到期"]]);
+const dueAt = now() + 600;
+await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: dueAt }] });
+for (const seconds of [601, 600, 600, 540, 300, 300, 240, 180, 180, 119, 0]) {
+    await worker.scheduled({ scheduledTime: (dueAt - seconds) * 1000 }, env);
+}
+assert.deepEqual(notifications.slice(5), Array.from({ length: 3 }, () => ["a".repeat(64), "借用物品即將到期"]));
+assert.deepEqual(reminderBodies.map(body => Number(body.match(/(\d+) 分鐘/)[1])), [10, 5, 3]);
 
 async function reportDoor(status, doorRemaining, remaining = 0) {
     const response = await worker.fetch(new Request(base + "operation/reader", {

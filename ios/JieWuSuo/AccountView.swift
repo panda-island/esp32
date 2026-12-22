@@ -126,10 +126,10 @@ struct AccountView: View {
                                 #if RFID_REMOTE_PUSH
                                 Text(store.remindersAllowed && !store.pushRegistered
                                      ? "正在等候通知服務註冊，App 會自動重試。"
-                                     : "借出或歸還成功後會收到通知，物品到期前約一天也會提醒。")
+                                     : "借出與歸還成功會通知。到期前約 10、5、3 分鐘各提醒一次。")
                                     .foregroundStyle(.secondary)
                                 #else
-                                Text("同步後，會在到期前一天提醒。距到期不足一天時，會在同步後提醒。")
+                                Text("同步後，會在到期前 10、5、3 分鐘提醒。")
                                     .foregroundStyle(.secondary)
                                 #endif
                             }

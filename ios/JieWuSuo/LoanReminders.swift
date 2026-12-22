@@ -53,9 +53,11 @@ final class LoanReminders: NSObject, UNUserNotificationCenterDelegate {
         let pending = await center.pendingNotificationRequests()
         guard revision == currentRevision else { return }
         let now = Date.now
-        let reminders = Dictionary(uniqueKeysWithValues: items.compactMap { item -> (String, LoanItem)? in
-            guard let due = item.due, due > now else { return nil }
-            return ("\(prefix)\(item.id)-\(Int(due.timeIntervalSince1970))", item)
+        let reminders = Dictionary(uniqueKeysWithValues: items.flatMap { item -> [(String, (item: LoanItem, minutes: Int))] in
+            guard let due = item.due, due > now else { return [] }
+            return [10, 5, 3].map { minutes in
+                ("\(prefix)\(item.id)-\(Int(due.timeIntervalSince1970))-\(minutes)", (item, minutes))
+            }
         })
         let pendingIDs = Set(pending.map(\.identifier))
         var scheduled = Set(UserDefaults.standard.stringArray(forKey: scheduledKey) ?? []).union(pendingIDs)
@@ -63,15 +65,14 @@ final class LoanReminders: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.set(Array(scheduled), forKey: scheduledKey)
         let cancelled = pendingIDs.filter { $0.hasPrefix(prefix) && reminders[$0] == nil }
         center.removePendingNotificationRequests(withIdentifiers: Array(cancelled))
-        for (id, item) in reminders where !scheduled.contains(id) {
-            guard revision == currentRevision, let due = item.due else { return }
-            let untilDue = due.timeIntervalSinceNow
-            guard untilDue > 1 else { continue }
+        for (id, reminder) in reminders where !scheduled.contains(id) {
+            guard revision == currentRevision, let due = reminder.item.due else { return }
+            let wait = due.timeIntervalSinceNow - TimeInterval(reminder.minutes * 60)
+            guard wait > 0 else { continue }
             let content = UNMutableNotificationContent()
             content.title = "借用物品即將到期"
-            content.body = "\(item.name) 請於 \(due.formatted(date: .abbreviated, time: .shortened)) 前歸還。"
+            content.body = "「\(reminder.item.name)」約 \(reminder.minutes) 分鐘後到期，請記得歸還。"
             content.sound = .default
-            let wait = untilDue > 86_400 ? untilDue - 86_400 : min(5, untilDue - 0.5)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false)
             try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
             guard revision == currentRevision else { return }

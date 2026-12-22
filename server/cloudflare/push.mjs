@@ -99,22 +99,25 @@ export async function sendActivityNotifications(env, { scheduled = false } = {})
     }
 }
 
-export async function sendDueNotifications(env) {
+export async function sendDueNotifications(env, now = Math.floor(Date.now() / 1000)) {
     if (!env.APNS_TEAM_ID || !env.APNS_KEY_ID || !env.APNS_PRIVATE_KEY) return;
-    const now = Math.floor(Date.now() / 1000);
     const db = env.DB;
     const saved = await db.prepare("SELECT payload FROM snapshots WHERE device = ?").bind(env.RFID_DEVICE_ID).first();
     if (!saved) return;
     const snapshot = JSON.parse(saved.payload);
-    const due = snapshot.items.filter(item => item.borrowerID && item.due > now && item.due <= now + 86400)
-        .sort((lhs, rhs) => lhs.due - rhs.due);
+    const due = snapshot.items.flatMap(item => {
+        if (!item.borrowerID || !item.due) return [];
+        const remaining = item.due - now;
+        const minutes = [3, 5, 10].find(value => remaining <= value * 60 && remaining > (value - 1) * 60);
+        return minutes === undefined ? [] : [{ item, minutes }];
+    }).sort((lhs, rhs) => lhs.item.due - rhs.item.due);
     await db.prepare("DELETE FROM push_sent WHERE expires <= ?").bind(now).run();
     if (!due.length) return;
     const { results } = await db.prepare(
         "SELECT b.subject, p.proof, p.token FROM push_devices p JOIN bindings b USING(device, proof) WHERE p.device = ?"
     ).bind(env.RFID_DEVICE_ID).all();
-    const reminders = results.flatMap(row => due.filter(item => item.borrowerID === row.subject).map(item => ({ row, item,
-        id: `${row.proof}:${item.id}:${item.due}` })));
+    const reminders = results.flatMap(row => due.filter(({ item }) => item.borrowerID === row.subject)
+        .map(({ item, minutes }) => ({ row, item, minutes, id: `${row.proof}:${item.id}:${item.due}:${minutes}` })));
     if (!reminders.length) return;
     const sent = new Set((await db.prepare("SELECT id FROM push_sent").all()).results.map(row => row.id));
     const pending = [];
@@ -126,12 +129,14 @@ export async function sendDueNotifications(env) {
     if (!pending.length) return;
     const jwt = await providerToken(env, now);
     for (let offset = 0; offset < pending.length; offset += 6) {
-        await Promise.all(pending.slice(offset, offset + 6).map(async ({ row, item, id }) => {
-            if (await deliverAlert(env, jwt, row, id, item.due, {
-                title: "借用物品即將到期", body: "「" + item.name + "」將於一天內到期，請記得歸還。"
-            })) {
-                await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?)")
-                    .bind(id, item.due).run();
+        await Promise.all(pending.slice(offset, offset + 6).map(async ({ row, item, id, minutes }) => {
+            const claim = await db.prepare("INSERT OR IGNORE INTO push_sent(id, expires) VALUES (?, ?) RETURNING id")
+                .bind(id, item.due).first();
+            if (!claim) return;
+            if (!(await deliverAlert(env, jwt, row, id, item.due, {
+                title: "借用物品即將到期", body: `「${item.name}」約 ${minutes} 分鐘後到期，請記得歸還。`
+            }))) {
+                await db.prepare("DELETE FROM push_sent WHERE id = ?").bind(id).run();
             }
         }));
     }

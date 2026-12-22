@@ -53,12 +53,14 @@ struct OperationState {
 #include <utility>
 
 namespace CloudSync {
-static constexpr uint32_t OPERATION_POLL_MS = 2500;
+static constexpr uint32_t OPERATION_POLL_MS = 2000;
 static constexpr uint32_t OPERATION_CHANGE_MS = 300;
 static constexpr uint32_t SNAPSHOT_RETRY_MS = 15000;
+static constexpr uint32_t CARD_RETRY_MS = 1500;
 static constexpr uint32_t COMMAND_POLL_MS = 1200;
 static constexpr uint16_t CLOUD_TIMEOUT_MS = 3000;
 static QueueHandle_t pending = nullptr;
+static TaskHandle_t cloudWorkerTask = nullptr;
 struct Card {
   char id[33];
   char uid[21];
@@ -200,7 +202,9 @@ static void pollOperation(const OperationState& state) {
 }
 
 static void reportOperation(const OperationState& state) {
-  if (operationState) xQueueOverwrite(operationState, &state);
+  if (operationState && xQueueOverwrite(operationState, &state) == pdPASS) {
+    xTaskNotifyGive(cloudWorkerTask);
+  }
 }
 
 static bool takeModeCommand(ModeCommand& command) {
@@ -218,6 +222,7 @@ static void worker(void*) {
   uint32_t lastPoll = millis() - OPERATION_POLL_MS;
   uint32_t lastReportedRevision = 0;
   uint32_t lastUpload = millis() - SNAPSHOT_RETRY_MS;
+  uint32_t lastCardAttempt = millis() - CARD_RETRY_MS;
   for (;;) {
     if (!online()) {
       cloudSocket.stop();
@@ -225,8 +230,10 @@ static void worker(void*) {
       vTaskDelay(pdMS_TO_TICKS(250));
       continue;
     }
-    if (!card.id[0]) xQueueReceive(pairingCard, &card, 0);
-    if (card.id[0]) {
+    if (!card.id[0] && xQueueReceive(pairingCard, &card, 0) == pdTRUE) {
+      lastCardAttempt = millis() - CARD_RETRY_MS;
+    }
+    if (card.id[0] && millis() - lastCardAttempt >= CARD_RETRY_MS) {
       JsonDocument document;
       document["id"] = card.id;
       if (card.error) {
@@ -240,12 +247,11 @@ static void worker(void*) {
       String body;
       serializeJson(document, body);
       const int status = request(pairingURL + "/card", &body);
+      lastCardAttempt = millis();
       Serial.printf("CLOUD_CARD_BINDING: %d\n", status);
       if (status == 204 || (status >= 400 && status < 500)) {
         card = {};
         lastPoll = millis() - OPERATION_POLL_MS;
-      } else {
-        vTaskDelay(pdMS_TO_TICKS(1500));
       }
     }
     OperationState state{};
@@ -258,7 +264,7 @@ static void worker(void*) {
       lastPoll = millis();
     }
     String* newer = nullptr;
-    if (xQueueReceive(pending, &newer, pdMS_TO_TICKS(100)) == pdTRUE) {
+    if (xQueueReceive(pending, &newer, 0) == pdTRUE) {
       delete snapshot;
       snapshot = newer;
       lastUpload = millis() - SNAPSHOT_RETRY_MS;
@@ -272,6 +278,7 @@ static void worker(void*) {
         snapshot = nullptr;
       }
     }
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
   }
 }
 
@@ -292,7 +299,7 @@ static bool begin() {
   operationCommand = xQueueCreate(1, sizeof(ModeCommand));
   cardDeletion = xQueueCreate(1, sizeof(ModeCommand));
   if (!pending || !pairingState || !pairingCard || !operationState || !operationCommand || !cardDeletion ||
-      xTaskCreate(worker, "rfid-cloud", 10240, nullptr, tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
+      xTaskCreate(worker, "rfid-cloud", 10240, nullptr, tskIDLE_PRIORITY + 1, &cloudWorkerTask) != pdPASS) {
     if (pending) vQueueDelete(pending);
     if (pairingState) vQueueDelete(pairingState);
     if (pairingCard) vQueueDelete(pairingCard);
@@ -334,6 +341,7 @@ static bool submitCard(const Pairing& attempt, const String& uid, const char* na
   card.error = error;
   card.registration = attempt.registrationName[0] != '\0';
   if (xQueueSend(pairingCard, &card, 0) != pdTRUE) return false;
+  xTaskNotifyGive(cloudWorkerTask);
   memcpy(submittedPairing, attempt.id, sizeof(submittedPairing));
   return true;
 }
@@ -370,7 +378,10 @@ static bool enqueue(String&& payload) {
   if (!latest) return false;
   String* older = nullptr;
   if (xQueueReceive(pending, &older, 0) == pdTRUE) delete older;
-  if (xQueueSend(pending, &latest, 0) == pdTRUE) return true;
+  if (xQueueSend(pending, &latest, 0) == pdTRUE) {
+    xTaskNotifyGive(cloudWorkerTask);
+    return true;
+  }
   delete latest;
   return false;
 }
