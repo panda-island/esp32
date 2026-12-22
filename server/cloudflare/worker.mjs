@@ -118,8 +118,9 @@ async function publicSnapshot(payload, token) {
     const events = sourceEvents.toReversed().map((event, id) => {
         const { action, user, item, at } = event;
         if (action !== "BORROWED" && action !== "RETURNED") throw new Error("Invalid action");
+        const eventID = typeof event.eventId === "string" && /^[a-f0-9]{32}$/.test(event.eventId) ? event.eventId : undefined;
         return { id, action, user: shortText(user), item: shortText(item), at: timestamp(at),
-            subject: eventSubject(event) ?? null };
+            subject: eventSubject(event) ?? null, eventID };
     });
     const activity = payload.activityVersion === 1 ? sourceEvents.flatMap(event => {
         const subject = eventSubject(event);

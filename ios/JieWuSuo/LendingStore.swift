@@ -27,6 +27,7 @@ final class LendingStore {
     private(set) var operationError: String?
     private(set) var requestedMode: BorrowMode?
     private(set) var isEndingOperation = false
+    private(set) var recentResult: LoanEvent?
     var isSendingOperation: Bool { requestedMode != nil || isEndingOperation }
 
     private let client = SnapshotClient()
@@ -37,6 +38,8 @@ final class LendingStore {
     @ObservationIgnored private var operationRequestID: String?
     @ObservationIgnored private var operationRequestDeadline: ContinuousClock.Instant?
     @ObservationIgnored private var operationSnapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var resultDismissal: Task<Void, Never>?
+    @ObservationIgnored private var foregroundSince: Date?
     #if RFID_REMOTE_PUSH
     private var uploadedPushToken: String?
     var pushRegistered: Bool { uploadedPushToken != nil }
@@ -60,6 +63,14 @@ final class LendingStore {
     #endif
 
     var displaySnapshot: Snapshot? { hasAccess ? snapshot : .demo }
+
+    func setForeground(_ active: Bool) {
+        foregroundSince = active ? .now : nil
+        if !active {
+            resultDismissal?.cancel()
+            recentResult = nil
+        }
+    }
 
     func activate() async {
         if let token = ConnectionDefaults.bundledReadToken() {
@@ -314,6 +325,8 @@ final class LendingStore {
     private func clearBinding() throws {
         try ReadToken.remove(binding: true)
         isBound = false
+        resultDismissal?.cancel()
+        recentResult = nil
         finishOperationRequest(message: nil)
         #if RFID_REMOTE_PUSH
         uploadedPushToken = nil
@@ -334,6 +347,7 @@ final class LendingStore {
         do {
             let latest = try await client.profile(connection, proof: proof)
             guard !Task.isCancelled, !isUnbinding, (try? ReadToken.load(binding: true)) == proof else { return }
+            presentRecentResult(from: latest)
             profile = latest
             deletionPending = latest?.deletionPending == true
             profileIsStale = false
@@ -352,5 +366,19 @@ final class LendingStore {
         #if RFID_REMOTE_PUSH
         await registering
         #endif
+    }
+
+    private func presentRecentResult(from latest: LoanProfile?) {
+        guard let foregroundSince,
+              let event = latest?.events?.first, let eventID = event.eventID,
+              let date = event.at, date >= foregroundSince.addingTimeInterval(-1),
+              date.timeIntervalSinceNow > -15,
+              !(profile?.events?.contains { $0.eventID == eventID } ?? false) else { return }
+        recentResult = event
+        resultDismissal?.cancel()
+        resultDismissal = Task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { recentResult = nil }
+        }
     }
 }

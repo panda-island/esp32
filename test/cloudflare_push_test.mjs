@@ -163,6 +163,7 @@ const profile = await profileResponse.json();
 assert.equal(profile.events.length, 1);
 assert.equal(profile.events[0].action, "RETURNED");
 assert.equal(profile.events[0].item, "耳機");
+assert.equal(profile.events[0].eventID, personal.eventId);
 assert.equal(profile.events[0].subject, undefined);
 async function selectReturnMode() {
     return worker.fetch(new Request(base + "operation", {

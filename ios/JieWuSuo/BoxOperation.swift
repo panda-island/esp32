@@ -43,8 +43,10 @@ struct BoxOperation: Decodable {
         case "CANCELLED": return doorOpen == true ? "本次操作已結束，請關門。" : "本次操作已結束，可重新刷使用者卡。"
         case "MODE_CHANGED": return "模式已切換，請刷使用者卡。"
         case "NO_USER": return "請先刷使用者卡，再刷物品卡。"
-        case "BORROWED": return doorUntil == nil ? "借出成功。下一筆請先刷使用者卡。" : "借出成功，請關門。"
-        case "RETURNED": return doorUntil == nil ? "歸還成功。下一筆請先刷使用者卡。" : "歸還成功，請關門。"
+        case "BORROWED", "RETURNED":
+            let success = status == "BORROWED" ? "借出成功" : "歸還成功"
+            if (sessionUntil ?? .distantPast) > .now { return "\(success)，可繼續刷其他物品卡。" }
+            return doorUntil == nil ? "\(success)。下一筆請先刷使用者卡。" : "\(success)，請關門。"
         case "TIMEOUT": return "刷物品卡時間已到，請重新刷使用者卡。"
         case "QUOTA_REACHED": return "已達借用上限。"
         case "WRONG_OWNER", "NOT_BORROWED": return "這張物品卡無法用於這筆歸還。"

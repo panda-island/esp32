@@ -17,6 +17,12 @@ struct JieWuSuoApp: App {
         WindowGroup {
             tabs
                 .tint(LendingPalette.accent)
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    store.setForeground(phase == .active)
+                }
+                .sensoryFeedback(.success, trigger: store.recentResult?.eventID) { _, eventID in
+                    scenePhase == .active && eventID != nil
+                }
                 #if RFID_REMOTE_PUSH
                 .onReceive(NotificationCenter.default.publisher(for: PushRegistration.didRegister)) { _ in
                     Task { await store.uploadPushRegistration() }
@@ -43,7 +49,7 @@ struct JieWuSuoApp: App {
         if #available(iOS 18, *) {
             TabView(selection: $selection) {
                 Tab("借還操作", systemImage: "shippingbox", value: Screen.inventory) {
-                    InventoryView(store: store) { selection = .account }
+                    InventoryView(store: store, isActive: selection == .inventory) { selection = .account }
                 }
                 Tab("我的借用", systemImage: "clock.arrow.circlepath", value: Screen.loans) {
                     MyLoansView(store: store) { selection = .account }
@@ -57,7 +63,7 @@ struct JieWuSuoApp: App {
             }
         } else {
             TabView(selection: $selection) {
-                InventoryView(store: store) { selection = .account }
+                InventoryView(store: store, isActive: selection == .inventory) { selection = .account }
                     .tabItem { Label("借還操作", systemImage: "shippingbox") }
                     .tag(Screen.inventory)
                 MyLoansView(store: store) { selection = .account }

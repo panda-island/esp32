@@ -2,9 +2,11 @@ import SwiftUI
 
 struct InventoryView: View {
     let store: LendingStore
+    let isActive: Bool
     let openAccount: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
     @State private var filter: Filter = .all
 
@@ -81,8 +83,22 @@ struct InventoryView: View {
                         }
                     }
                 }
-                SyncStatusView(store: store)
+                if store.errorMessage != nil || store.isRefreshing && store.snapshot == nil {
+                    SyncStatusView(store: store)
+                }
             }
+            .safeAreaInset(edge: .top, spacing: 4) {
+                if isActive, let result = store.recentResult {
+                    LoanResultBanner(event: result)
+                        .id(result.eventID)
+                        .frame(maxWidth: 570)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 4)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.3),
+                       value: store.recentResult?.eventID)
             .searchable(text: $searchText, prompt: "搜尋名稱或類別")
             .refreshable {
                 async let operation: Void = store.refreshOperation()
@@ -107,9 +123,9 @@ struct InventoryView: View {
                     .font(.title2.bold())
                     .monospacedDigit()
                     .foregroundStyle(selected ? LendingPalette.accent : Color.primary)
-                Text(status.rawValue)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
+                Label(status.rawValue, systemImage: selected ? "checkmark.circle.fill" : status.icon)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(selected ? LendingPalette.accent : Color.primary)
             }
             .frame(maxWidth: .infinity, minHeight: 60)
             .padding(.vertical, 4)
@@ -117,6 +133,11 @@ struct InventoryView: View {
         }
         .buttonStyle(.plain)
         .background(LendingPalette.accent.opacity(selected ? 0.15 : 0.04), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(LendingPalette.accent.opacity(selected ? 0.55 : 0.16))
+                .allowsHitTesting(false)
+        }
         .accessibilityLabel(status.rawValue)
         .accessibilityValue("\(count) 件")
         .accessibilityAddTraits(selected ? .isSelected : [])

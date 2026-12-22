@@ -11,4 +11,5 @@ struct LoanEvent: Decodable, Identifiable {
     let user: String
     let item: String
     let at: Date?
+    var eventID: String? = nil
 }
