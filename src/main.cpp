@@ -99,7 +99,8 @@ uint32_t readerRecoveryAt = 0;
 constexpr uint32_t READER_SETTLE_MS = 150;
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
-uint32_t lastScanAt=0;
+uint32_t cardProbeAt=0;
+uint8_t missingCardProbes=0;
 uint32_t userScanAt=0;
 char sessionId[33]{}, sessionSubject[65]{};
 constexpr uint32_t CAPTURE_WINDOW_MS = 20000;
@@ -586,11 +587,44 @@ bool recoverReaderAfterRelaySwitch() {
     Serial.println(recoveringAfterRelease ? "RFID_AUTO_RESET: relay released"
                                          : "RFID_AUTO_RESET: relay energized");
     resetReader();
-    // Resetting the reader wakes up a card still in its field. Keep it debounced.
-    if (!lastScanUid.isEmpty()) lastScanAt = millis();
+    missingCardProbes = 0;
     return relayReleased.load();
   }
   return true;
+}
+void readPresentedCard() {
+  if (!readerOk) return;
+  if (lastScanUid.isEmpty()) {
+    if (!reader.PICC_IsNewCardPresent()) return;
+  } else {
+    const uint32_t now = millis();
+    if (now - cardProbeAt < 80) return;
+    cardProbeAt = now;
+    byte atqa[2];
+    byte size = sizeof(atqa);
+    // REQA ignores a halted card. WUPA checks whether it is still on the reader.
+    const auto presence = reader.PICC_WakeupA(atqa, &size);
+    if (presence == MFRC522::STATUS_TIMEOUT) {
+      if (++missingCardProbes >= 2) lastScanUid.clear();
+      return;
+    }
+    missingCardProbes = 0;
+    if (presence != MFRC522::STATUS_OK && presence != MFRC522::STATUS_COLLISION) return;
+  }
+  if (!reader.PICC_ReadCardSerial()) return;
+  String uid;
+  for (byte i = 0; i < reader.uid.size; ++i) {
+    if (reader.uid.uidByte[i] < 16) uid += '0';
+    uid += String(reader.uid.uidByte[i], HEX);
+  }
+  uid.toUpperCase();
+  reader.PICC_HaltA();
+  reader.PCD_StopCrypto1();
+  if (uid == lastScanUid) return;
+  lastScanUid = uid;
+  missingCardProbes = 0;
+  if (!doorBlocksOperation()) beepOnce();
+  scan(uid);
 }
 void startSetupAp() {
   if (setupApOn) return;
@@ -683,7 +717,7 @@ void serialCommand(const String& input){
    wifiMessage = "可以選擇要切換的 Wi-Fi。";
    return;
  }
- if(cmd=="rfid_reset"){resetReader();lastScanUid="";return;}
+ if(cmd=="rfid_reset"){resetReader();missingCardProbes=0;return;}
  if(cmd=="status"){JsonDocument out;encode(out);serializeJson(out,Serial);Serial.println();return;}
  if(cmd=="mode"){String v=d["value"].as<String>();if(v!="borrow"&&v!="return"){Serial.println("ERROR: invalid mode");return;}if(doorBusy()){Serial.println("DOOR_BUSY");return;}const bool nextReturning=v=="return";if(nextReturning!=returning){returning=nextReturning;cancel("MODE_CHANGED");}return;}
  if(cmd=="cancel"){cancel("CANCELLED");return;}
@@ -1195,16 +1229,7 @@ void loop(){
   else if(!discard){if(line.length()<1024)line+=c;else{discard=true;line="";Serial.println("ERROR: line too long");}}
  }
  if (captureArmed && !captureRemainingMs()) captureArmed = false;
- if(!recoverReaderAfterRelaySwitch()&&readerOk&&reader.PICC_IsNewCardPresent()&&reader.PICC_ReadCardSerial()){
-  String uid;for(byte i=0;i<reader.uid.size;i++){if(reader.uid.uidByte[i]<16)uid+='0';uid+=String(reader.uid.uidByte[i],HEX);}uid.toUpperCase();
-  reader.PICC_HaltA();reader.PCD_StopCrypto1();
-  if((!doorBlocksOperation() && (captureArmed || CloudSync::pairingActive())) ||
-     uid!=lastScanUid || uint32_t(millis()-lastScanAt)>=REPEAT_MS){
-   lastScanUid=uid;lastScanAt=millis();
-   if(!doorBlocksOperation())beepOnce();
-   scan(uid);
-  }
- }
+ if (!recoverReaderAfterRelaySwitch()) readPresentedCard();
  updateCloudOperation();
 #if ENABLE_OLED
  static uint32_t displayAt=0;if(uint32_t(millis()-displayAt)>=300){displayAt=millis();
