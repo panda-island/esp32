@@ -240,12 +240,38 @@ await reportDoor("DOOR_LOCKED");
 const hidden = await worker.fetch(new Request(base + "profile", { headers: shared }), env);
 assert.equal(hidden.status, 401);
 const attemptHeaders = { ...shared, "X-Pairing-ID": "2".repeat(32), "X-Pairing-Proof": "3".repeat(64) };
+const readerHeaders = { Authorization: "Bearer " + env.RFID_WRITE_TOKEN };
+const pair = (method, body) => worker.fetch(new Request(base + "pairing", {
+    method, headers: attemptHeaders, body
+}), env);
+const readerPair = (path, body) => worker.fetch(new Request(base + "pairing/" + path, {
+    method: "PUT", headers: readerHeaders, body: JSON.stringify(body)
+}), env);
+const attempt = { id: attemptHeaders["X-Pairing-ID"] };
+for (const body of ["{}", "null", "{"]) {
+    const rejected = await pair("POST", body);
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).error, "invalid_registration_name");
+}
+assert.equal((await pair("POST", "")).status, 201);
+assert.deepEqual(await (await pair("GET")).json(), { ready: false });
+assert.equal((await readerPair("armed", attempt)).status, 204);
+assert.deepEqual(await (await pair("GET")).json(), { ready: true });
+assert.equal((await readerPair("card", { ...attempt, uid: user, name: "同名" })).status, 204);
+assert.deepEqual(await (await pair("GET")).json(), { name: "同名" });
+assert.equal((await pair("DELETE")).status, 204);
 async function attemptRegistration() {
     return worker.fetch(new Request(base + "pairing", {
         method: "POST", headers: attemptHeaders, body: JSON.stringify({ name: "新使用者" })
     }), env);
 }
 assert.equal((await attemptRegistration()).status, 409);
+sqlite.prepare("UPDATE box_operation SET can_register=1 WHERE device=?").run("fixture");
+assert.equal((await attemptRegistration()).status, 201);
+assert.equal((await readerPair("card", { ...attempt, uid: user, name: "同名" })).status, 409);
+assert.equal((await readerPair("card", { ...attempt, uid: user, name: "同名", registration: true })).status, 204);
+assert.deepEqual(await (await pair("GET")).json(), { name: "同名" });
+assert.equal((await pair("DELETE")).status, 204);
 await put({ ...fixture, items: [{ ...fixture.items[0], borrower: user, due: now() - 10 }] });
 const occupied = await (await worker.fetch(new Request(base + "snapshot", { headers: shared }), env)).json();
 assert.deepEqual(occupied.events, []);

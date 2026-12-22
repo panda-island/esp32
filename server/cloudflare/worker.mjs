@@ -6,6 +6,7 @@ import { handleOperation } from "./operation.mjs";
 const publicPages = new Map([["/privacy", privacyPolicy], ["/support", supportPage]]);
 
 const maxBody = 32_768;
+const emptyBody = Symbol("emptyBody");
 const uidPattern = /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/;
 const issuePattern = /^[a-f0-9]{32}$/;
 const keyPattern = /^[A-Za-z0-9_-]{24,256}$/;
@@ -63,7 +64,7 @@ async function cardID(key, uid, issue = "") {
     return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(issue ? uid + ":" + issue : uid)));
 }
 
-async function readSnapshot(request) {
+async function readSnapshot(request, { allowEmpty = false } = {}) {
     if (Number(request.headers.get("content-length")) > maxBody || !request.body) return undefined;
     const reader = request.body.getReader();
     const bytes = new Uint8Array(maxBody);
@@ -82,6 +83,7 @@ async function readSnapshot(request) {
     } finally {
         reader.releaseLock();
     }
+    if (allowEmpty && length === 0) return emptyBody;
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)));
 }
 
@@ -229,8 +231,14 @@ async function handlePairing(request, env, device, action) {
             if (method === "POST") {
                 let registrationName = null;
                 if (request.body) {
-                    try { registrationName = shortText((await readSnapshot(request))?.name?.trim()); }
-                    catch { return respond(400, { error: "invalid_registration_name" }); }
+                    try {
+                        const data = await readSnapshot(request, { allowEmpty: true });
+                        if (data !== emptyBody) registrationName = shortText(data?.name?.trim());
+                    } catch {
+                        return respond(400, { error: "invalid_registration_name" });
+                    }
+                }
+                if (registrationName !== null) {
                     const available = await prepare(
                         "SELECT can_register, updated_at, status, registration_supported FROM box_operation WHERE device=?", device
                     ).first();

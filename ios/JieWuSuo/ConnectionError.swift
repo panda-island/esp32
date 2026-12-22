@@ -2,7 +2,7 @@ import Foundation
 
 enum ConnectionError: LocalizedError {
     case invalidURL, invalidDevice, missingToken, keychain, rejected, noSnapshot, badResponse
-    case pairingBusy, pairingExpired, cardRemoved
+    case pairingBusy, pairingExpired, pairingRequestRejected, pairingServiceUnavailable, cardRemoved
     case operationBusy, deletionFirmwareRequired, registrationReaderBusy, deletionHasLoans
     case registrationFirmwareRequired, registrationReaderUnavailable, invalidRegistrationName
     case itemCard, alreadyRegistered, registrationCapacity, registrationSaveFailed
@@ -18,6 +18,8 @@ enum ConnectionError: LocalizedError {
         case .badResponse: "伺服器回應異常，請稍後再試。"
         case .pairingBusy: "借還箱正在處理另一個綁定，請稍後再試。"
         case .pairingExpired: "綁定時間已結束，請重新開始。"
+        case .pairingRequestRejected: "綁定要求未被接受，請關閉 App 後重開再試。"
+        case .pairingServiceUnavailable: "綁定服務暫時無法使用，請稍後再試。"
         case .cardRemoved: "這張使用者卡已失效，請重新綁定。"
         case .deletionFirmwareRequired: "借還箱需更新韌體，才能在 App 刪除使用者卡。"
         case .registrationReaderBusy: "借還箱正在使用，請等箱門關閉後再註冊。"

@@ -26,7 +26,9 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         switch status {
         case 200, 202: return try decode(PairingStatus.self, from: data)
         case 201, 204: return nil
-        case 400 where registrationName != nil: throw ConnectionError.invalidRegistrationName
+        case 400:
+            let code = try? JSONDecoder().decode([String: String].self, from: data)["error"]
+            throw code == "invalid_registration_name" ? ConnectionError.invalidRegistrationName : .pairingRequestRejected
         case 401: throw ConnectionError.rejected
         case 409:
             let code = try? JSONDecoder().decode([String: String].self, from: data)["error"]
@@ -41,7 +43,9 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
             case "capacity": throw ConnectionError.registrationCapacity
             default: throw ConnectionError.registrationSaveFailed
             }
-        case 503 where registrationName != nil: throw ConnectionError.registrationReaderUnavailable
+        case 503:
+            let code = try? JSONDecoder().decode([String: String].self, from: data)["error"]
+            throw code == "registration_reader_unavailable" ? ConnectionError.registrationReaderUnavailable : .pairingServiceUnavailable
         default: throw ConnectionError.badResponse
         }
     }

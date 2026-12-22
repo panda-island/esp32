@@ -136,21 +136,6 @@ struct AccountView: View {
                         }
                     }
                 }
-                if let localURL = URL(string: "http://192.168.4.1/") {
-                    LendingSection(title: "借還箱設定") {
-                        LendingCard {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("連上 RFID-Lending 熱點，即可開啟本機操作及管理網頁。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Link(destination: localURL) {
-                                    Label("開啟借還箱網頁", systemImage: "safari")
-                                }
-                                .buttonStyle(LendingActionStyle())
-                            }
-                        }
-                    }
-                }
                 if let url = ConnectionDefaults.privacyPolicyURL {
                     LendingSection(title: "關於借物所") {
                         LendingCard {
