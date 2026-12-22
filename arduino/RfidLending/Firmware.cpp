@@ -96,7 +96,9 @@ std::atomic<bool> relayReleased{false};
 bool readerRecoveryPending = false;
 bool recoveringAfterRelease = false;
 uint32_t readerRecoveryAt = 0;
+uint32_t lastRelayReaderResetAt = 0;
 constexpr uint32_t READER_SETTLE_MS = 150;
+constexpr uint32_t POST_RESET_UNKNOWN_CARD_MS = 500;
 esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t cardProbeAt=0;
@@ -588,6 +590,7 @@ bool recoverReaderAfterRelaySwitch() {
                                          : "RFID_AUTO_RESET: relay energized");
     resetReader();
     missingCardProbes = 0;
+    lastRelayReaderResetAt = millis();
     return relayReleased.load();
   }
   return true;
@@ -623,6 +626,13 @@ void readPresentedCard() {
   if (uid == lastScanUid) return;
   lastScanUid = uid;
   missingCardProbes = 0;
+  if (storageOk && !captureArmed && !CloudSync::pairingActive() && !doorBlocksOperation()) {
+    const bool userCard = model.person(uid.c_str()) >= 0;
+    if (userCard && (relayOn.load() || door.isOpen())) return;
+    const bool recentlyReset = lastRelayReaderResetAt != 0 &&
+                               millis() - lastRelayReaderResetAt < POST_RESET_UNKNOWN_CARD_MS;
+    if (recentlyReset && !userCard && model.item(uid.c_str()) < 0) return;
+  }
   if (!doorBlocksOperation()) beepOnce();
   scan(uid);
 }
