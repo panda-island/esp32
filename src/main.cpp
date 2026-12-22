@@ -101,6 +101,7 @@ esp_timer_handle_t lockTimer=nullptr;
 esp_timer_handle_t buzzerTimer=nullptr;
 uint32_t lastScanAt=0;
 uint32_t userScanAt=0;
+char sessionId[33]{}, sessionSubject[65]{};
 constexpr uint32_t CAPTURE_WINDOW_MS = 20000;
 uint32_t captureStartedAt = 0;
 bool captureArmed = false;
@@ -389,6 +390,7 @@ const char* doorStatus() {
 const char* displayedStatus() {
   const char* currentDoorStatus = doorStatus();
   if (*currentDoorStatus) return currentDoorStatus;
+  if (status == "DOOR_NOT_OPENED") return "CANCELLED";
   return status.c_str();
 }
 uint32_t sessionRemainingMs() {
@@ -398,8 +400,7 @@ uint32_t sessionRemainingMs() {
 }
 void expireSession() {
   if (waitingForDoor && !relayOn.load() && !door.hasOpeningPermit()) {
-    Serial.println("DOOR_NOT_OPENED");
-    cancel("CANCELLED");
+    cancel("DOOR_NOT_OPENED");
   } else if (!activeUid.isEmpty() && sessionRemainingMs() == 0) {
     cancel("TIMEOUT");
   }
@@ -428,11 +429,17 @@ void updateCloudOperation() {
   bool changed = false;
   if (CloudSync::takeModeCommand(command) && command.id[0] && epochNow() > 0 && epochNow() < command.expires &&
       strcmp(command.id, state.ack) != 0) {
-    state.applied = readerOk && storageOk && !doorBusy() && activeUid.isEmpty() && !relayOn.load() &&
-                    !captureArmed && !CloudSync::pairingActive();
-    if (state.applied && returning != command.returning) {
-      returning = command.returning;
-      cancel("MODE_CHANGED");
+    if (command.cancelSession[0]) {
+      state.applied = !activeUid.isEmpty() && strcmp(command.cancelSession, sessionId) == 0 &&
+                      sessionSubject[0] && strcmp(command.subject, sessionSubject) == 0;
+      if (state.applied) cancel("CANCELLED");
+    } else {
+      state.applied = readerOk && storageOk && !doorBusy() && activeUid.isEmpty() && !relayOn.load() &&
+                      !captureArmed && !CloudSync::pairingActive();
+      if (state.applied && returning != command.returning) {
+        returning = command.returning;
+        cancel("MODE_CHANGED");
+      }
     }
     memcpy(state.ack, command.id, sizeof(state.ack));
     changed = true;
@@ -442,17 +449,23 @@ void updateCloudOperation() {
   const char* current = *currentDoorStatus ? currentDoorStatus : !storageOk ? "STORAGE_ERROR" :
                         !readerOk ? "READER_UNAVAILABLE" : status.c_str();
   const bool opening = door.isAuthorizedOpen();
+  const bool doorOpen = door.isOpen();
   const uint32_t openedAt = opening ? door.openingTime() : 0;
   const bool canRegister = readerOk && storageOk && !doorBusy() && !active && !relayOn.load() && !captureArmed;
   if (changed || strcmp(state.status, current) != 0 || state.returning != returning ||
       state.sessionActive != active || (active && state.sessionStartedAt != userScanAt) ||
-      state.doorCounting != opening || state.doorOpenedAt != openedAt || state.canRegister != canRegister) {
+      state.doorCounting != opening || state.doorOpenedAt != openedAt || state.canRegister != canRegister ||
+      state.doorOpen != doorOpen || state.waitingForDoor != waitingForDoor) {
     strlcpy(state.status, current, sizeof(state.status));
     state.returning = returning;
     state.sessionActive = active;
     state.sessionStartedAt = userScanAt;
     state.doorCounting = opening;
     state.doorOpenedAt = openedAt;
+    state.doorOpen = doorOpen;
+    state.waitingForDoor = waitingForDoor;
+    strlcpy(state.sessionId, active ? sessionId : "", sizeof(state.sessionId));
+    strlcpy(state.sessionSubject, active ? sessionSubject : "", sizeof(state.sessionSubject));
     state.canRegister = canRegister;
     ++state.revision;
     CloudSync::reportOperation(state);
@@ -518,6 +531,10 @@ void scan(const String& uid){
   if(waitingForDoor)door.permitOpening(unlockAt);
   activeUid=uid;
   userScanAt=millis();
+  if (cloudEnabled) {
+    strlcpy(sessionId, newEventId().c_str(), sizeof(sessionId));
+    CloudSync::operationSubject(model.people[p].uid, model.people[p].issue, sessionSubject);
+  }
   startSuccessFlash();
   announce("IDENTIFIED");
   return;
@@ -599,6 +616,8 @@ void queueWiFiJoin(const WiFiCredentials& network, bool saveOnSuccess) {
 }
 void updateWiFi() {
   const uint32_t now = millis();
+  if (setupApOn && !WiFi.AP.started()) setupApOn = false;
+  if (!setupApOn && now - apRetryAt >= 5000) startSetupAp();
   if (wifiPhase == WiFiPhase::Queued) {
     WiFi.scanDelete();
     WiFi.setMinSecurity(trialNetwork.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN);
@@ -648,12 +667,9 @@ void updateWiFi() {
   if (wifiPhase == WiFiPhase::Connected) {
     if (WiFi.status() != WL_CONNECTED) {
       queueWiFiJoin(savedNetwork, false);
-    } else if (!setupApOn && now - apRetryAt >= 5000) {
-      startSetupAp();
     }
     return;
   }
-  if (!setupApOn && now - apRetryAt >= 5000) startSetupAp();
   if (savedNetwork.ssid[0] && now - wifiPhaseAt >= WIFI_RETRY_MS &&
       WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
     queueWiFiJoin(savedNetwork, false);
@@ -846,7 +862,7 @@ void savePixelCount() {
   }
   if (count != savedPixelCount) {
     const auto newCount = static_cast<uint16_t>(count);
-    if (prefs.putUShort("pixel_count", newCount) != sizeof(newCount)) {
+    if (prefs.putUShort(STATUS_PIXEL_COUNT_KEY, newCount) != sizeof(newCount)) {
       sendCardEditResult(500, "燈條設定儲存失敗。");
       return;
     }
@@ -1090,7 +1106,7 @@ void setup(){
  if(storageOk)storageOk=load();
  if(!storageOk)announce("STORAGE_ERROR");
  if (storageOk) {
-   const uint16_t count = prefs.getUShort("pixel_count", STATUS_PIXEL_COUNT);
+   const uint16_t count = prefs.getUShort(STATUS_PIXEL_COUNT_KEY, STATUS_PIXEL_COUNT);
    if (count > 0 && count <= MAX_STATUS_PIXELS) savedPixelCount = count;
  }
  if (savedPixelCount != statusStrip.numPixels()) statusStrip.updateLength(savedPixelCount);
@@ -1151,7 +1167,7 @@ void setup(){
  networkPrefsOk = networkPrefs.begin("rfidnet", false);
  cloudEnabled = CloudSync::begin();
  WiFi.persistent(false);
- WiFi.mode(WIFI_STA);
+ WiFi.mode(WIFI_AP_STA);
  WiFi.setAutoReconnect(false);
  startSetupAp();
  WiFiCredentials storedNetwork{};

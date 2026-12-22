@@ -78,8 +78,8 @@ final class SnapshotClient: NSObject, URLSessionTaskDelegate {
         }
     }
 
-    func selectMode(_ connection: ServerConnection, proof: String, id: String, mode: BorrowMode) async throws {
-        let body = try JSONEncoder().encode(["id": id, "mode": mode.rawValue])
+    func command(_ connection: ServerConnection, proof: String, parameters: [String: String]) async throws {
+        let body = try JSONEncoder().encode(parameters)
         let (_, status) = try await send(connection.endpoint("operation"), token: proof, method: "PUT", body: body)
         switch status {
         case 202: return

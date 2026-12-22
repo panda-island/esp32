@@ -17,11 +17,14 @@ struct BoxOperation: Decodable {
     let online: Bool
     let sessionUntil: Date?
     let doorUntil: Date?
+    let doorOpen: Bool?
+    let waitingForDoor: Bool?
+    let cancellableSession: String?
     let commandID: String?
     let result: Result?
 
     var canChooseMode: Bool {
-        online && doorUntil == nil &&
+        online && doorUntil == nil && doorOpen != true && waitingForDoor != true &&
             !["READER_UNAVAILABLE", "STORAGE_ERROR", "DOOR_ALARM", "DOOR_HELD_ALARM", "DOOR_CLOSE_REQUIRED"].contains(status) &&
             (sessionUntil ?? .distantPast) <= .now && result != .pending
     }
@@ -35,6 +38,10 @@ struct BoxOperation: Decodable {
         case "DOOR_CLOSE_REQUIRED": return "請先關門，再刷使用者卡。"
         case "DOOR_ALARM_CLEARED": return "警報已解除，請刷使用者卡。"
         case "DOOR_LOCKED": return "箱門已關閉，本次操作已結束。"
+        case "DOOR_NOT_OPENED": return "箱門未開啟，本次操作已結束。請重新刷使用者卡。"
+        case "CANCELLED": return doorOpen == true ? "本次操作已結束，請關門。" : "本次操作已結束，可重新刷使用者卡。"
+        case "MODE_CHANGED": return "模式已切換，請刷使用者卡。"
+        case "NO_USER": return "請先刷使用者卡，再刷物品卡。"
         case "BORROWED": return doorUntil == nil ? "借出成功。下一筆請先刷使用者卡。" : "借出成功，請關門。"
         case "RETURNED": return doorUntil == nil ? "歸還成功。下一筆請先刷使用者卡。" : "歸還成功，請關門。"
         case "TIMEOUT": return "刷物品卡時間已到，請重新刷使用者卡。"

@@ -16,6 +16,7 @@ struct ModeCommand {
   bool returning;
   uint32_t expires;
   char subject[65];
+  char cancelSession[33];
 };
 
 struct OperationState {
@@ -25,6 +26,10 @@ struct OperationState {
   uint32_t sessionStartedAt;
   bool doorCounting;
   uint32_t doorOpenedAt;
+  bool doorOpen;
+  bool waitingForDoor;
+  char sessionId[33];
+  char sessionSubject[65];
   bool canRegister;
   char ack[33];
   bool applied;
@@ -124,11 +129,19 @@ static void pollOperation(const OperationState& state) {
   document["canRegister"] = state.canRegister;
   document["registrationSupported"] = true;
   document["cardDeletionSupported"] = true;
+  document["doorOpen"] = state.doorOpen;
+  document["waitingForDoor"] = state.waitingForDoor;
   if (state.doorCounting) {
     const uint32_t age = millis() - state.doorOpenedAt;
     document["doorRemaining"] = age < DOOR_OPEN_MS ? (DOOR_OPEN_MS - age + 999) / 1000 : 0;
   }
-  if (remaining) document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
+  if (remaining) {
+    document["sessionUntil"] = static_cast<uint32_t>(time(nullptr)) + remaining;
+    if (state.sessionSubject[0]) {
+      document["sessionId"] = state.sessionId;
+      document["sessionSubject"] = state.sessionSubject;
+    }
+  }
   if (state.ack[0]) {
     document["ack"] = state.ack;
     document["result"] = state.applied ? "applied" : "busy";
@@ -141,11 +154,19 @@ static void pollOperation(const OperationState& state) {
     updatePairing(document["pairing"]);
     const char* id = document["command"]["id"] | "";
     const char* mode = document["command"]["mode"] | "";
+    const char* cancelSession = document["command"]["cancelSession"] | "";
+    const char* subject = document["command"]["subject"] | "";
     ModeCommand command{};
-    if (validID(id) && (strcmp(mode, "return") == 0 || strcmp(mode, "borrow") == 0)) {
+    const bool cancel = validID(cancelSession) && strlen(subject) == 64 &&
+                        strspn(subject, "0123456789abcdef") == 64;
+    if (validID(id) && (cancel || strcmp(mode, "return") == 0 || strcmp(mode, "borrow") == 0)) {
       memcpy(command.id, id, sizeof(command.id));
       command.returning = strcmp(mode, "return") == 0;
       command.expires = document["command"]["expires"] | uint32_t(0);
+      if (cancel) {
+        strlcpy(command.cancelSession, cancelSession, sizeof(command.cancelSession));
+        strlcpy(command.subject, subject, sizeof(command.subject));
+      }
     }
     xQueueOverwrite(operationCommand, &command);
     ModeCommand deletion{};
@@ -290,18 +311,26 @@ static bool takeCardDeletion(ModeCommand& identity) {
   return cardDeletion && xQueueReceive(cardDeletion,&identity,0)==pdTRUE && identity.subject[0];
 }
 
-static bool matchesSubject(const ModeCommand& mode, const std::string& uid, const std::string& issue) {
+static void operationSubject(const std::string& uid, const std::string& issue, char (&subject)[65]) {
+  subject[0] = '\0';
   const std::string identity = issue.empty() ? uid : uid + ":" + issue;
   const auto* algorithm = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
   unsigned char mac[32];
   const auto* token = reinterpret_cast<const unsigned char*>(RFID_CLOUD_WRITE_TOKEN);
   if (mbedtls_md_hmac(algorithm, token, strlen(RFID_CLOUD_WRITE_TOKEN),
-      reinterpret_cast<const unsigned char*>(identity.data()), identity.size(), mac) != 0) return false;
+      reinterpret_cast<const unsigned char*>(identity.data()), identity.size(), mac) != 0) return;
   constexpr char hex[] = "0123456789abcdef";
   for (size_t i=0; i<sizeof(mac); ++i) {
-    if (mode.subject[i*2]!=hex[mac[i]>>4] || mode.subject[i*2+1]!=hex[mac[i]&15]) return false;
+    subject[i * 2] = hex[mac[i] >> 4];
+    subject[i * 2 + 1] = hex[mac[i] & 15];
   }
-  return true;
+  subject[64] = '\0';
+}
+
+static bool matchesSubject(const ModeCommand& mode, const std::string& uid, const std::string& issue) {
+  char subject[65]{};
+  operationSubject(uid, issue, subject);
+  return subject[0] && strcmp(mode.subject, subject) == 0;
 }
 
 static bool enqueue(String&& payload) {
@@ -320,6 +349,7 @@ namespace CloudSync {
 inline bool begin() { return false; }
 inline bool takeCardDeletion(ModeCommand&) { return false; }
 inline bool matchesSubject(const ModeCommand&, const std::string&, const std::string&) { return false; }
+inline void operationSubject(const std::string&, const std::string&, char (&)[65]) {}
 inline bool enqueue(String&&) { return false; }
 inline bool pairingActive() { return false; }
 inline bool readPairing(Pairing&) { return false; }

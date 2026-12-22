@@ -7,7 +7,7 @@ struct JieWuSuoApp: App {
     #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var store = LendingStore()
-    @State private var selection: Screen = .loans
+    @State private var selection: Screen = .inventory
 
     private enum Screen {
         case inventory, loans, history, account
@@ -42,11 +42,11 @@ struct JieWuSuoApp: App {
     @ViewBuilder private var tabs: some View {
         if #available(iOS 18, *) {
             TabView(selection: $selection) {
-                Tab("我的借用", systemImage: "clock.arrow.circlepath", value: Screen.loans) {
-                    MyLoansView(store: store) { selection = .account }
-                }
                 Tab("借還操作", systemImage: "shippingbox", value: Screen.inventory) {
                     InventoryView(store: store) { selection = .account }
+                }
+                Tab("我的借用", systemImage: "clock.arrow.circlepath", value: Screen.loans) {
+                    MyLoansView(store: store) { selection = .account }
                 }
                 Tab("我的紀錄", systemImage: "doc.text", value: Screen.history) {
                     HistoryView(store: store) { selection = .account }
@@ -57,12 +57,12 @@ struct JieWuSuoApp: App {
             }
         } else {
             TabView(selection: $selection) {
-                MyLoansView(store: store) { selection = .account }
-                    .tabItem { Label("我的借用", systemImage: "clock.arrow.circlepath") }
-                    .tag(Screen.loans)
                 InventoryView(store: store) { selection = .account }
                     .tabItem { Label("借還操作", systemImage: "shippingbox") }
                     .tag(Screen.inventory)
+                MyLoansView(store: store) { selection = .account }
+                    .tabItem { Label("我的借用", systemImage: "clock.arrow.circlepath") }
+                    .tag(Screen.loans)
                 HistoryView(store: store) { selection = .account }
                     .tabItem { Label("我的紀錄", systemImage: "doc.text") }
                     .tag(Screen.history)

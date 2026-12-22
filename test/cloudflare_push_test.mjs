@@ -183,6 +183,60 @@ assert.equal(closedRound.sessionUntil, null);
 assert.equal((await selectReturnMode()).status, 202);
 const shared = { Authorization: "Bearer " + env.RFID_READ_TOKEN };
 const personalAuth = { Authorization: "Bearer " + bindingProof };
+const otherProof = "1".repeat(64);
+const otherDigest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(otherProof));
+sqlite.prepare("INSERT INTO bindings VALUES (?, ?, ?, ?)").run(
+    "fixture", Buffer.from(otherDigest).toString("hex"), different.id, "另一位"
+);
+const otherAuth = { Authorization: "Bearer " + otherProof };
+const sessionId = "5".repeat(32);
+const cancelID = "6".repeat(32);
+async function readerPhoneState(data) {
+    const response = await worker.fetch(new Request(base + "operation/reader", {
+        method: "PUT", headers: { Authorization: "Bearer " + env.RFID_WRITE_TOKEN },
+        body: JSON.stringify({ mode: "borrow", status: "IDENTIFIED", remaining: 15, sessionUntil: now() + 15, ...data })
+    }), env);
+    assert.equal(response.status, 200);
+    return response.json();
+}
+async function phoneState(headers) {
+    const response = await worker.fetch(new Request(base + "operation", { headers }), env);
+    assert.equal(response.status, 200);
+    return response.json();
+}
+async function cancelRound(headers, session = sessionId) {
+    return worker.fetch(new Request(base + "operation", {
+        method: "PUT", headers, body: JSON.stringify({ id: cancelID, cancelSession: session })
+    }), env);
+}
+const reading = { doorOpen: false, waitingForDoor: true, sessionId, sessionSubject: bound.id };
+assert.equal((await readerPhoneState(reading)).command.mode, "return");
+const mine = await phoneState(personalAuth);
+assert.equal(mine.cancellableSession, sessionId);
+assert.equal(mine.waitingForDoor, true);
+assert.equal(mine.doorOpen, false);
+for (const headers of [shared, otherAuth]) {
+    const view = await phoneState(headers);
+    assert.equal(view.cancellableSession, null);
+    assert.equal(view.sessionSubject, undefined);
+}
+assert.equal((await cancelRound(otherAuth)).status, 409);
+assert.equal((await cancelRound(personalAuth, "4".repeat(32))).status, 409);
+assert.equal((await cancelRound(personalAuth)).status, 202);
+assert.equal((await readerPhoneState({ ...reading, sessionId: "4".repeat(32) })).command, null);
+const command = (await readerPhoneState({ ...reading, doorOpen: true, waitingForDoor: false, doorRemaining: 20 })).command;
+assert.equal(command.id, cancelID);
+assert.equal(command.cancelSession, sessionId);
+assert.equal(command.subject, bound.id);
+assert.equal(command.mode, undefined);
+await readerPhoneState({ status: "CANCELLED", remaining: 0, ack: cancelID, result: "applied", doorOpen: true, doorRemaining: 19 });
+const cancelled = await phoneState(personalAuth);
+assert.equal(cancelled.result, "applied");
+assert.equal(cancelled.cancellableSession, null);
+assert.equal(cancelled.doorOpen, true);
+assert.ok(cancelled.doorUntil > now());
+assert.equal((await selectReturnMode()).status, 409);
+await reportDoor("DOOR_LOCKED");
 const hidden = await worker.fetch(new Request(base + "profile", { headers: shared }), env);
 assert.equal(hidden.status, 401);
 const attemptHeaders = { ...shared, "X-Pairing-ID": "2".repeat(32), "X-Pairing-Proof": "3".repeat(64) };
